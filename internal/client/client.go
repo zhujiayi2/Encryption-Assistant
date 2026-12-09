@@ -1,40 +1,126 @@
+// Package client runs the native desktop window. The workflow in this file is
+// shared by every platform; the window_*.go files only draw it.
 package client
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
+
+	"encryption-assistant/internal/container"
 )
 
-const title = "文件加密助手"
+// Prompts the operation runner passes to its passphrase callback. The desktop
+// app recognises them and shows the matching dialog; the terminal prints them.
+const (
+	PromptUnlock      = "Key passphrase: "
+	PromptUnlockRetry = "Incorrect passphrase, please try again: "
+	PromptNew         = "New key passphrase: "
+	PromptRepeat      = "Repeat key passphrase: "
+)
 
-var buttons = [...]string{"选择密钥", "生成密钥", "加密文件", "解密文件", "取消操作"}
+const (
+	appTitle = "Encryption Assistant"
 
-const cancelButton = len(buttons) - 1
+	keyHeading    = "1   Your key"
+	filesHeading  = "2   Your files"
+	actionHeading = "3   Encrypt or decrypt"
+
+	filesHint = "Tip: you can also drag files and folders into this window."
+
+	maxItems = 32
+)
+
+// Buttons, in the order every platform creates them.
+const (
+	buttonChooseKey = iota
+	buttonCreateKey
+	buttonAddFiles
+	buttonAddFolder
+	buttonClear
+	buttonEncrypt
+	buttonDecrypt
+	buttonCancel
+	buttonCount
+)
+
+var buttonLabels = [buttonCount]string{
+	"Choose key…", "Create new key…", "Add files…", "Add folder…", "Clear list", "Encrypt", "Decrypt", "Cancel",
+}
+
+type tone int
+
+const (
+	toneGuide tone = iota
+	toneBusy
+	toneSuccess
+	toneError
+)
+
+// view is everything a window needs to draw the current state.
+type view struct {
+	keyName, keyDetail    string
+	keyReady              bool
+	filesTitle, filesBody string
+	filesReady            bool
+	status                string
+	tone                  tone
+	progress              int // 0-100, or -1 to hide the progress bar
+	enabled               [buttonCount]bool
+}
 
 type window interface {
-	pick(title string) string
-	save(title, name string) string
-	status(text string)
-	secret(title string) ([]byte, error)
-	enableControls(enabled bool)
+	pickKey(title string) string
+	pickFiles(title string) []string
+	pickFolder(title, start string) string
+	save(title, dir, name string) string
+	render(view)
+	// unlock asks for the passphrase of an existing key. retry is true after
+	// a wrong passphrase.
+	unlock(keyName string, retry bool) ([]byte, error)
+	// create asks for a new passphrase twice and only returns one that meets
+	// every container.CheckPassphrase rule and matches its confirmation.
+	create() ([]byte, error)
 }
+
+type runner func(context.Context, []string, func(int), func(string) ([]byte, error)) error
 
 type workflow struct {
 	window
-	run      func(context.Context, []string, func(int), func(string) ([]byte, error)) error
-	key      string
-	dropped  []string
-	done     chan result
-	cancel   context.CancelFunc
-	progress chan int
-	prompts  chan promptRequest
+	run   runner
+	key   string
+	items []string
+
+	status string
+	tone   tone
+
+	job *job
 }
+
+type job struct {
+	operations []operation
+	newKey     string
+	done       chan error
+	cancel     context.CancelFunc
+	progress   chan jobProgress
+	prompts    chan promptRequest
+	current    jobProgress
+	cancelling bool
+	waiting    bool // a passphrase dialog is open
+}
+
+type operation struct {
+	args              []string
+	source, target    string
+	decrypt, isFolder bool
+}
+
+type jobProgress struct{ index, percent int }
 
 type promptRequest struct {
 	text  string
@@ -46,84 +132,144 @@ type promptResult struct {
 	err   error
 }
 
-type result struct {
-	key string
-	err error
-}
-
 func Run(run func(context.Context, []string, func(int), func(string) ([]byte, error)) error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	return runWindow(&workflow{run: run})
+	app := &workflow{run: run}
+	if key := rememberedKey(); key != "" {
+		app.key = key
+	}
+	return runWindow(app)
 }
 
-func (app *workflow) action(index int) {
-	if app.done != nil {
-		if index == cancelButton && app.cancel != nil {
-			app.cancel()
-			app.cancel = nil
-			app.progress = nil
-			app.status("正在取消…")
+func (app *workflow) busy() bool { return app.job != nil }
+
+func (app *workflow) refresh() { app.render(app.view()) }
+
+func (app *workflow) say(t tone, text string) {
+	app.tone, app.status = t, text
+	app.refresh()
+}
+
+func (app *workflow) view() view {
+	v := view{progress: -1, tone: app.tone, status: app.status}
+	if app.key == "" {
+		v.keyName = "No key selected yet"
+	} else {
+		v.keyReady = true
+		v.keyName = filepath.Base(app.key)
+		v.keyDetail = "In " + filepath.Dir(app.key)
+	}
+	v.filesReady = len(app.items) > 0
+	switch len(app.items) {
+	case 0:
+		v.filesTitle = "No files added yet"
+	case 1:
+		v.filesTitle = describeItem(app.items[0])
+		v.filesBody = "In " + filepath.Dir(app.items[0])
+	default:
+		v.filesTitle = fmt.Sprintf("%d items added", len(app.items))
+		v.filesBody = listNames(app.items, 4)
+	}
+	if app.busy() {
+		v.enabled[buttonCancel] = !app.job.cancelling
+		v.progress = app.job.overall()
+		v.tone = toneBusy
+		v.status = app.job.describe()
+		switch {
+		case app.job.cancelling:
+			v.status = "Cancelling…"
+		case app.job.waiting:
+			v.status = "Waiting for your passphrase…"
+		}
+		return v
+	}
+	for _, b := range []int{buttonChooseKey, buttonCreateKey, buttonAddFiles, buttonAddFolder} {
+		v.enabled[b] = true
+	}
+	v.enabled[buttonClear] = len(app.items) > 0
+	v.enabled[buttonEncrypt] = app.key != "" && len(app.items) > 0
+	v.enabled[buttonDecrypt] = v.enabled[buttonEncrypt]
+	if v.status == "" {
+		v.tone = toneGuide
+		switch {
+		case app.key == "" && len(app.items) == 0:
+			v.status = "Start by choosing your key, or create a new one."
+		case app.key == "":
+			v.status = "Next: choose your key, or create a new one."
+		case len(app.items) == 0:
+			v.status = "Next: add the files or folders you want to encrypt or decrypt."
+		default:
+			v.status = "All set. Click Encrypt to lock, or Decrypt to unlock .eaf files."
+		}
+	}
+	return v
+}
+
+func describeItem(path string) string {
+	name := filepath.Base(path)
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return name + " (folder)"
+	}
+	return name
+}
+
+func listNames(paths []string, limit int) string {
+	names := make([]string, 0, limit)
+	for i, path := range paths {
+		if i == limit {
+			return strings.Join(names, ", ") + fmt.Sprintf(" and %d more", len(paths)-limit)
+		}
+		names = append(names, filepath.Base(path))
+	}
+	return strings.Join(names, ", ")
+}
+
+func (app *workflow) action(button int) {
+	if app.busy() {
+		if button == buttonCancel && !app.job.cancelling {
+			app.job.cancelling = true
+			app.job.cancel()
+			app.refresh()
 		}
 		return
 	}
-	switch index {
-	case 0:
-		if key := app.pick("选择密钥文件"); key != "" {
-			app.key = key
-			app.status("当前密钥：" + filepath.Base(key))
+	switch button {
+	case buttonChooseKey:
+		if key := app.pickKey("Choose your key file"); key != "" {
+			app.useKey(key)
+			app.say(toneGuide, "")
 		}
-	case 1:
-		if key := app.save("保存新密钥", "encryption-assistant.key"); key != "" {
-			app.start([]string{"keygen", "-protect", "-out", key}, key)
+	case buttonCreateKey:
+		dir := ""
+		if home, err := os.UserHomeDir(); err == nil {
+			dir = home
 		}
-	case 2, 3:
-		if app.key == "" {
-			app.status("请先选择或生成密钥。")
-			return
+		if path := app.save("Save your new key", dir, "my-encryption.key"); path != "" {
+			app.start([]operation{{args: []string{"keygen", "-protect", "-out", path}, target: path}}, path)
 		}
-		paths := app.dropped
-		if len(paths) == 0 {
-			if input := app.pick("选择要处理的文件"); input != "" {
-				paths = []string{input}
-			}
+	case buttonAddFiles:
+		app.add(app.pickFiles("Add files"))
+	case buttonAddFolder:
+		if dir := app.pickFolder("Add a folder to encrypt", ""); dir != "" {
+			app.add([]string{dir})
 		}
-		var operations [][]string
-		for _, src := range paths {
-			name, command := filepath.Base(src)+".eaf", "encrypt"
-			info, err := os.Stat(src)
-			if err != nil {
-				app.status("无法读取输入：" + err.Error())
-				return
-			}
-			if info.IsDir() {
-				if index == 3 {
-					app.status("解密需要选择加密文件。")
-					return
-				}
-				name, command = filepath.Base(src)+".tar.eaf", "encrypt-dir"
-			} else if index == 3 {
-				base := filepath.Base(src)
-				name, command = base+".decrypted", "decrypt"
-				if strings.HasSuffix(base, ".eaf") && len(base) > 4 {
-					name = strings.TrimSuffix(base, ".eaf")
-				}
-			}
-			dst := app.save("保存处理结果", name)
-			if dst == "" {
-				return
-			}
-			operations = append(operations, []string{command, "-key", app.key, "-in", src, "-out", dst})
-		}
-		if len(operations) != 0 {
-			app.dropped = nil
-			app.startQueue(operations, "")
-		}
+	case buttonClear:
+		app.items = nil
+		app.say(toneGuide, "")
+	case buttonEncrypt, buttonDecrypt:
+		app.process(button == buttonDecrypt)
 	}
 }
 
+func (app *workflow) useKey(path string) {
+	app.key = path
+	rememberKey(path)
+}
+
+// drop accepts paths dragged onto the window.
 func (app *workflow) drop(paths []string) bool {
-	if app.done != nil || len(paths) == 0 || len(paths) > 32 {
+	if app.busy() || len(paths) == 0 {
 		return false
 	}
 	for _, path := range paths {
@@ -131,84 +277,371 @@ func (app *workflow) drop(paths []string) bool {
 			return false
 		}
 	}
-	app.dropped = paths
-	app.status("已添加 " + strconv.Itoa(len(paths)) + " 个项目，请选择加密或解密。")
+	return app.add(paths)
+}
+
+func (app *workflow) add(paths []string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(app.items))
+	for _, item := range app.items {
+		seen[item] = true
+	}
+	added := 0
+	for _, path := range paths {
+		if seen[path] {
+			continue
+		}
+		if _, err := os.Stat(path); err != nil {
+			app.say(toneError, "Could not open "+filepath.Base(path)+": "+friendly(err))
+			return false
+		}
+		if len(app.items) == maxItems {
+			app.say(toneError, fmt.Sprintf("You can add up to %d items at a time. Process these first, then add the rest.", maxItems))
+			return added > 0
+		}
+		seen[path] = true
+		app.items = append(app.items, path)
+		added++
+	}
+	app.say(toneGuide, "")
 	return true
 }
 
-func (app *workflow) start(args []string, key string) {
-	app.startQueue([][]string{args}, key)
+// plan works out the command and suggested output name for each item.
+func plan(items []string, decrypt bool) ([]operation, error) {
+	var ops []operation
+	for _, src := range items {
+		info, err := os.Stat(src)
+		if err != nil {
+			return nil, fmt.Errorf("could not open %s: %s", filepath.Base(src), friendly(err))
+		}
+		base := filepath.Base(src)
+		op := operation{source: src, decrypt: decrypt, isFolder: info.IsDir()}
+		command, name := "encrypt", base+".eaf"
+		switch {
+		case info.IsDir() && decrypt:
+			return nil, fmt.Errorf("%s is a folder. To decrypt, add the encrypted .eaf file instead", base)
+		case info.IsDir():
+			command, name = "encrypt-dir", base+".tar.eaf"
+		case decrypt:
+			command, name = "decrypt", base+".decrypted"
+			if strings.HasSuffix(strings.ToLower(base), ".eaf") && len(base) > 4 {
+				name = base[:len(base)-4]
+			}
+		}
+		op.args = []string{command, "-in", src}
+		op.target = name
+		ops = append(ops, op)
+	}
+	return ops, nil
 }
 
-func (app *workflow) startQueue(operations [][]string, key string) {
-	app.status("正在处理文件…")
-	app.enableControls(false)
-	done := make(chan result, 1)
-	progress := make(chan int, 1)
+func (app *workflow) process(decrypt bool) {
+	if app.key == "" {
+		app.say(toneError, "Please choose or create a key first.")
+		return
+	}
+	if len(app.items) == 0 {
+		app.say(toneError, "Please add at least one file or folder first.")
+		return
+	}
+	ops, err := plan(app.items, decrypt)
+	if err != nil {
+		app.say(toneError, sentence(err.Error()))
+		return
+	}
+	verb := "encrypted"
+	if decrypt {
+		verb = "decrypted"
+	}
+	if len(ops) == 1 {
+		dst := app.save("Save the "+verb+" file as", filepath.Dir(ops[0].source), ops[0].target)
+		if dst == "" {
+			return
+		}
+		ops[0].target = dst
+	} else {
+		dir := app.pickFolder("Choose a folder to save the "+verb+" files in", filepath.Dir(ops[0].source))
+		if dir == "" {
+			return
+		}
+		names := make(map[string]bool)
+		for i := range ops {
+			lower := strings.ToLower(ops[i].target)
+			if names[lower] {
+				app.say(toneError, "Two of the items would be saved as "+ops[i].target+". Rename one of them, or process them separately.")
+				return
+			}
+			names[lower] = true
+			ops[i].target = filepath.Join(dir, ops[i].target)
+			if _, err := os.Lstat(ops[i].target); err == nil {
+				app.say(toneError, filepath.Base(ops[i].target)+" already exists in that folder. Existing files are never overwritten, so move or rename it, or choose another folder.")
+				return
+			}
+		}
+	}
+	for i := range ops {
+		ops[i].args = append(ops[i].args, "-key", app.key, "-out", ops[i].target)
+	}
+	app.start(ops, "")
+}
+
+func (app *workflow) start(ops []operation, newKey string) {
+	j := &job{
+		operations: ops,
+		newKey:     newKey,
+		done:       make(chan error, 1),
+		progress:   make(chan jobProgress, 1),
+		prompts:    make(chan promptRequest),
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	prompts := make(chan promptRequest)
-	app.prompts = prompts
-	app.done, app.progress, app.cancel = done, progress, cancel
+	j.cancel = cancel
+	app.job = j
+	app.status = ""
+	app.refresh()
 	go func() {
 		defer cancel()
+		// One unlock per job: the passphrase is kept only until the job ends.
+		var unlocked, confirmation []byte
+		defer func() { clear(unlocked); clear(confirmation) }()
+		ask := func(text string) ([]byte, error) {
+			switch {
+			case text == PromptUnlock && unlocked != nil:
+				return clone(unlocked), nil
+			case text == PromptRepeat && confirmation != nil:
+				value := confirmation
+				confirmation = nil
+				return value, nil
+			}
+			reply := make(chan promptResult)
+			select {
+			case j.prompts <- promptRequest{text, reply}:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			result := <-reply
+			if result.err != nil {
+				return nil, result.err
+			}
+			switch text {
+			case PromptUnlock, PromptUnlockRetry:
+				clear(unlocked)
+				unlocked = clone(result.value)
+			case PromptNew:
+				clear(confirmation)
+				confirmation = clone(result.value)
+			}
+			return result.value, nil
+		}
 		var err error
-		for i, args := range operations {
-			err = app.run(ctx, args, func(percent int) {
+		for i, op := range ops {
+			err = app.run(ctx, op.args, func(percent int) {
 				select {
-				case <-progress:
+				case <-j.progress:
 				default:
 				}
-				progress <- (i*100 + percent) / len(operations)
-			}, func(text string) ([]byte, error) {
-				reply := make(chan promptResult)
-				select {
-				case prompts <- promptRequest{text, reply}:
-					result := <-reply
-					return result.value, result.err
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-			})
+				j.progress <- jobProgress{i, percent}
+			}, ask)
 			if err != nil {
-				if len(operations) > 1 {
-					err = fmt.Errorf("已完成 %d/%d 项：%w", i, len(operations), err)
-				}
+				err = &opError{index: i, err: err}
 				break
 			}
 		}
-		done <- result{key, err}
+		j.done <- err
 	}()
 }
 
+type opError struct {
+	index int
+	err   error
+}
+
+func (e *opError) Error() string { return e.err.Error() }
+func (e *opError) Unwrap() error { return e.err }
+
+func clone(b []byte) []byte { return append([]byte{}, b...) }
+
+func (j *job) overall() int {
+	if len(j.operations) == 0 {
+		return 0
+	}
+	return (j.current.index*100 + j.current.percent) / len(j.operations)
+}
+
+func (j *job) describe() string {
+	if j.newKey != "" {
+		return "Creating your key…"
+	}
+	op := j.operations[j.current.index]
+	verb := "Encrypting"
+	if op.decrypt {
+		verb = "Checking and decrypting"
+	}
+	where := filepath.Base(op.source)
+	if len(j.operations) > 1 {
+		where = fmt.Sprintf("%d of %d: %s", j.current.index+1, len(j.operations), where)
+	}
+	return fmt.Sprintf("%s %s… %d%%", verb, where, j.overall())
+}
+
+// poll runs on the UI thread on a timer and moves the current job forward.
 func (app *workflow) poll() {
-	if app.done == nil {
+	j := app.job
+	if j == nil {
 		return
 	}
 	select {
-	case request := <-app.prompts:
-		text := map[string]string{
-			"Key passphrase: ":        "输入密钥口令",
-			"New key passphrase: ":    "设置密钥口令",
-			"Repeat key passphrase: ": "再次输入密钥口令",
-		}[request.text]
-		secret, err := app.secret(text)
-		request.reply <- promptResult{secret, err}
-	case percent := <-app.progress:
-		app.status(fmt.Sprintf("正在处理文件… %d%%", percent))
-	case result := <-app.done:
-		app.done, app.progress, app.cancel, app.prompts = nil, nil, nil, nil
-		app.enableControls(true)
-		switch {
-		case errors.Is(result.err, context.Canceled):
-			app.status("操作已取消。")
-		case result.err != nil:
-			app.status("操作失败：" + result.err.Error())
-		case result.key != "":
-			app.key = result.key
-			app.status("密钥已生成并选中：" + filepath.Base(result.key))
+	case request := <-j.prompts:
+		j.waiting = true
+		app.refresh()
+		defer func() { j.waiting = false }()
+		var (
+			secret []byte
+			err    error
+		)
+		switch request.text {
+		case PromptNew, PromptRepeat:
+			secret, err = app.create()
+		case PromptUnlockRetry:
+			secret, err = app.unlock(filepath.Base(app.key), true)
 		default:
-			app.status("处理完成。当前密钥：" + filepath.Base(app.key))
+			secret, err = app.unlock(filepath.Base(app.key), false)
 		}
+		request.reply <- promptResult{secret, err}
+	case p := <-j.progress:
+		j.current = p
+		app.refresh()
+	case err := <-j.done:
+		app.job = nil
+		app.finish(j, err)
 	default:
+	}
+}
+
+func (app *workflow) finish(j *job, err error) {
+	completed := len(j.operations)
+	var failed *opError
+	if errors.As(err, &failed) {
+		completed = failed.index
+	}
+	kept := ""
+	if completed > 0 && completed < len(j.operations) {
+		kept = fmt.Sprintf(" %d of %d items had already finished and were saved.", completed, len(j.operations))
+		app.items = app.items[completed:]
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		app.say(toneGuide, "Cancelled. Nothing else was saved."+kept)
+	case err != nil:
+		what := ""
+		if j.newKey == "" && failed != nil {
+			what = filepath.Base(j.operations[failed.index].source) + ": "
+		}
+		app.say(toneError, "Something went wrong. "+what+friendly(err)+kept)
+	case j.newKey != "":
+		app.useKey(j.newKey)
+		app.say(toneSuccess, "Your new key "+filepath.Base(j.newKey)+" is ready and selected. Keep a backup copy somewhere safe, such as a USB drive. Without the key and its passphrase, your files cannot be recovered.")
+	default:
+		app.items = nil
+		op := j.operations[0]
+		verb := "encrypted"
+		if op.decrypt {
+			verb = "decrypted"
+		}
+		if len(j.operations) == 1 {
+			app.say(toneSuccess, fmt.Sprintf("Done! %s was %s and saved as %s in %s.", filepath.Base(op.source), verb, filepath.Base(op.target), filepath.Dir(op.target)))
+		} else {
+			app.say(toneSuccess, fmt.Sprintf("Done! %d items were %s and saved in %s.", len(j.operations), verb, filepath.Dir(op.target)))
+		}
+	}
+}
+
+// friendly turns an error into a sentence a non-technical user can act on.
+func friendly(err error) string {
+	switch {
+	case errors.Is(err, container.ErrInvalidKeyFile):
+		return "The passphrase is incorrect, or the file chosen is not a key file."
+	case errors.Is(err, container.ErrInvalid), errors.Is(err, container.ErrEnvelopeKey):
+		return "This file could not be decrypted. It may have been encrypted with a different key, or it may be damaged."
+	case errors.Is(err, fs.ErrExist):
+		return "A file with that name already exists. Existing files are never overwritten, so please choose a different name."
+	case errors.Is(err, fs.ErrPermission):
+		return "Permission denied. Check that you are allowed to read the file and save in that folder."
+	case errors.Is(err, fs.ErrNotExist):
+		return "The file or folder could not be found. It may have been moved or deleted."
+	}
+	return sentence(err.Error())
+}
+
+func sentence(text string) string {
+	if text == "" {
+		return text
+	}
+	text = strings.ToUpper(text[:1]) + text[1:]
+	if !strings.HasSuffix(text, ".") {
+		text += "."
+	}
+	return text
+}
+
+// passphraseStatus describes each rule for the create dialogs, plus whether
+// the confirmation matches. ok reports whether the passphrase can be used.
+func passphraseStatus(passphrase, confirmation []byte) (rules []container.PassphraseRequirement, ok bool) {
+	rules = container.CheckPassphrase(passphrase)
+	rules = append(rules, container.PassphraseRequirement{
+		Label: "Both passphrases match",
+		Met:   len(confirmation) > 0 && string(passphrase) == string(confirmation),
+	})
+	ok = container.ValidatePassphrase(passphrase) == nil
+	for _, rule := range rules {
+		ok = ok && rule.Met
+	}
+	return rules, ok
+}
+
+const createIntro = "Choose a passphrase to protect your new key. You will need it every time you use the key, and it cannot be recovered if forgotten."
+
+func unlockMessage(keyName string, retry bool) string {
+	if retry {
+		return "That passphrase is incorrect. Please try again. Passphrases are case-sensitive, so check that Caps Lock is off."
+	}
+	return "Enter the passphrase for " + keyName + "."
+}
+
+func rememberPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "Encryption Assistant", "last-key")
+}
+
+// rememberedKey returns the key used last time, if it still exists.
+func rememberedKey() string {
+	path := rememberPath()
+	if path == "" {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) > 4096 {
+		return ""
+	}
+	key := strings.TrimSpace(string(data))
+	if info, err := os.Stat(key); err != nil || !info.Mode().IsRegular() || !filepath.IsAbs(key) {
+		return ""
+	}
+	return key
+}
+
+// rememberKey records where the key is, never the key itself.
+func rememberKey(key string) {
+	path := rememberPath()
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
+		_ = os.WriteFile(path, []byte(key+"\n"), 0o600)
 	}
 }

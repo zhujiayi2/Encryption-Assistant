@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"net/url"
 	"runtime"
 	"unsafe"
@@ -13,93 +14,305 @@ import (
 	"github.com/ebitengine/purego"
 )
 
+const gtkCSS = `
+.ea-window { background-color: mix(@theme_bg_color, @theme_base_color, 0.5); }
+.ea-title { font-size: 20pt; font-weight: 800; }
+.ea-detail, .ea-hint { color: alpha(@theme_fg_color, 0.68); }
+.ea-hint { font-size: 9pt; }
+.ea-card {
+  background-color: @theme_base_color;
+  border: 1px solid alpha(@theme_fg_color, 0.12);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+.ea-step { font-weight: 700; color: @theme_selected_bg_color; font-size: 10.5pt; }
+.ea-name { font-weight: 700; font-size: 11.5pt; }
+.ea-name-empty { font-weight: 400; font-style: italic; color: alpha(@theme_fg_color, 0.6); }
+.ea-big { padding: 8px 26px; font-weight: 700; }
+.ea-status { border-radius: 10px; padding: 10px 14px; }
+.ea-guide { background-color: alpha(@theme_selected_bg_color, 0.10); }
+.ea-busy { background-color: alpha(@theme_fg_color, 0.06); }
+.ea-success { background-color: alpha(#2ec27e, 0.16); }
+.ea-error { background-color: alpha(#e01b24, 0.14); }
+.ea-rule-met { color: #26a269; }
+.ea-rule-unmet { color: alpha(@theme_fg_color, 0.62); }
+.ea-message { color: alpha(@theme_fg_color, 0.8); }
+.ea-warning { color: #c01c28; font-weight: 700; }
+`
+
+var toneClasses = map[tone]string{toneGuide: "ea-guide", toneBusy: "ea-busy", toneSuccess: "ea-success", toneError: "ea-error"}
+
 type gtkWindow struct {
-	window, label uintptr
-	lib           uintptr
-	controls      []uintptr
-	nativeNew     func(string, uintptr, int32, string, string) uintptr
-	nativeRun     func(uintptr) int32
-	nativeDestroy func(uintptr)
-	getName       func(uintptr) *byte
-	setName       func(uintptr, string)
-	length        func(*byte) uintptr
-	unref         func(uintptr)
-	free          func(*byte)
-	setLabel      func(uintptr, string)
-	setSensitive  func(uintptr, int32)
+	app    *workflow
+	window uintptr
+	lib    uintptr
+
+	keyName, keyDetail, filesName, filesDetail uintptr
+	status, statusBox, progress                uintptr
+	controls                                   [buttonCount]uintptr
+	lastTone                                   tone
+
+	// Callbacks are created once (purego never frees them) and dispatch to
+	// whichever dialog is open.
+	changedCallback, toggledCallback uintptr
+	onChanged, onToggled             func()
+
+	gtk gtkAPI
+}
+
+type gtkAPI struct {
+	boxNew                  func(int32, int32) uintptr
+	pack                    func(uintptr, uintptr, int32, int32, uint32)
+	packEnd                 func(uintptr, uintptr, int32, int32, uint32)
+	labelNew                func(string) uintptr
+	setMarkup               func(uintptr, string)
+	setText                 func(uintptr, string)
+	wrap                    func(uintptr, int32)
+	xalign                  func(uintptr, float32)
+	maxWidth                func(uintptr, int32)
+	buttonNew               func(string) uintptr
+	styleContext            func(uintptr) uintptr
+	addClass, removeClass   func(uintptr, string)
+	setSensitive            func(uintptr, int32)
+	setVisible              func(uintptr, int32)
+	noShowAll               func(uintptr, int32)
+	halign                  func(uintptr, int32)
+	fraction                func(uintptr, float64)
+	progressNew             func() uintptr
+	containerAdd            func(uintptr, uintptr)
+	border                  func(uintptr, uint32)
+	connect                 func(uintptr, string, uintptr, uintptr, uintptr, int32) uint64
+	length                  func(*byte) uintptr
+	nativeNew               func(string, uintptr, int32, string, string) uintptr
+	nativeRun               func(uintptr) int32
+	nativeDestroy           func(uintptr)
+	selectMultiple          func(uintptr, int32)
+	currentFolder           func(uintptr, string) int32
+	getName                 func(uintptr) *byte
+	getNames                func(uintptr) *gslist
+	setName                 func(uintptr, string)
+	unref                   func(uintptr)
+	free                    func(unsafe.Pointer)
+	slistFree               func(*gslist)
+	dialogNew               func() uintptr
+	windowTitle             func(uintptr, string)
+	transient               func(uintptr, uintptr)
+	modal, resizable        func(uintptr, int32)
+	addButton               func(uintptr, string, int32) uintptr
+	defaultResponse         func(uintptr, int32)
+	responseSensitive       func(uintptr, int32, int32)
+	contentArea             func(uintptr) uintptr
+	dialogRun               func(uintptr) int32
+	showAll, destroy, focus func(uintptr)
+	entryNew                func() uintptr
+	entryVisibility         func(uintptr, int32)
+	entryActivates          func(uintptr, int32)
+	entryText               func(uintptr) *byte
+	entrySetText            func(uintptr, string)
+	checkNew                func(string) uintptr
+	toggleActive            func(uintptr) int32
+	boxSpacing              func(uintptr, int32)
+	marginTop, marginBottom func(uintptr, int32)
+}
+
+type gslist struct {
+	data unsafe.Pointer
+	next *gslist
+}
+
+func (g *gtkAPI) bindings() []binding {
+	return []binding{
+		{"gtk_box_new", &g.boxNew}, {"gtk_box_pack_start", &g.pack}, {"gtk_box_pack_end", &g.packEnd},
+		{"gtk_label_new", &g.labelNew}, {"gtk_label_set_markup", &g.setMarkup}, {"gtk_label_set_text", &g.setText},
+		{"gtk_label_set_line_wrap", &g.wrap}, {"gtk_label_set_xalign", &g.xalign},
+		{"gtk_label_set_max_width_chars", &g.maxWidth}, {"gtk_button_new_with_label", &g.buttonNew},
+		{"gtk_widget_get_style_context", &g.styleContext}, {"gtk_style_context_add_class", &g.addClass},
+		{"gtk_style_context_remove_class", &g.removeClass}, {"gtk_widget_set_sensitive", &g.setSensitive},
+		{"gtk_widget_set_visible", &g.setVisible}, {"gtk_widget_set_no_show_all", &g.noShowAll},
+		{"gtk_widget_set_halign", &g.halign}, {"gtk_progress_bar_set_fraction", &g.fraction},
+		{"gtk_progress_bar_new", &g.progressNew}, {"gtk_container_add", &g.containerAdd},
+		{"gtk_container_set_border_width", &g.border}, {"g_signal_connect_data", &g.connect}, {"strlen", &g.length},
+		{"gtk_file_chooser_native_new", &g.nativeNew}, {"gtk_native_dialog_run", &g.nativeRun},
+		{"gtk_native_dialog_destroy", &g.nativeDestroy}, {"gtk_file_chooser_set_select_multiple", &g.selectMultiple},
+		{"gtk_file_chooser_set_current_folder", &g.currentFolder}, {"gtk_file_chooser_get_filename", &g.getName},
+		{"gtk_file_chooser_get_filenames", &g.getNames}, {"gtk_file_chooser_set_current_name", &g.setName},
+		{"g_object_unref", &g.unref}, {"g_free", &g.free}, {"g_slist_free", &g.slistFree},
+		{"gtk_dialog_new", &g.dialogNew}, {"gtk_window_set_title", &g.windowTitle},
+		{"gtk_window_set_transient_for", &g.transient}, {"gtk_window_set_modal", &g.modal},
+		{"gtk_window_set_resizable", &g.resizable}, {"gtk_dialog_add_button", &g.addButton},
+		{"gtk_dialog_set_default_response", &g.defaultResponse},
+		{"gtk_dialog_set_response_sensitive", &g.responseSensitive}, {"gtk_dialog_get_content_area", &g.contentArea},
+		{"gtk_dialog_run", &g.dialogRun}, {"gtk_widget_show_all", &g.showAll}, {"gtk_widget_destroy", &g.destroy},
+		{"gtk_widget_grab_focus", &g.focus}, {"gtk_entry_new", &g.entryNew},
+		{"gtk_entry_set_visibility", &g.entryVisibility}, {"gtk_entry_set_activates_default", &g.entryActivates},
+		{"gtk_entry_get_text", &g.entryText}, {"gtk_entry_set_text", &g.entrySetText},
+		{"gtk_check_button_new_with_label", &g.checkNew}, {"gtk_toggle_button_get_active", &g.toggleActive},
+		{"gtk_box_set_spacing", &g.boxSpacing}, {"gtk_widget_set_margin_top", &g.marginTop},
+		{"gtk_widget_set_margin_bottom", &g.marginBottom},
+	}
+}
+
+type binding struct {
+	name     string
+	function any
+}
+
+func bind(lib uintptr, list []binding) error {
+	for _, b := range list {
+		address, err := purego.Dlsym(lib, b.name)
+		if err != nil {
+			return fmt.Errorf("GTK 3 is missing %s: %w", b.name, err)
+		}
+		purego.RegisterFunc(b.function, address)
+	}
+	return nil
 }
 
 func runWindow(app *workflow) error {
 	lib, err := purego.Dlopen("libgtk-3.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {
-		return fmt.Errorf("加载 GTK 3 失败: %w", err)
+		return fmt.Errorf("could not load GTK 3, which the desktop app needs (the command line still works): %w", err)
 	}
-	var initCheck func(uintptr, uintptr) int32
-	var windowNew func(int32) uintptr
-	var windowTitle func(uintptr, string)
-	var windowSize func(uintptr, int32, int32)
-	var containerAdd func(uintptr, uintptr)
-	var border func(uintptr, uint32)
-	var boxNew func(int32, int32) uintptr
-	var pack func(uintptr, uintptr, int32, int32, uint32)
-	var labelNew, buttonNew func(string) uintptr
-	var wrap func(uintptr, int32)
-	var connect func(uintptr, string, uintptr, uintptr, uintptr, int32) uint64
-	var timeout func(uint32, uintptr, uintptr) uint32
-	var show func(uintptr)
-	var mainLoop, quit func()
-	w := &gtkWindow{lib: lib}
-	for _, binding := range []struct {
-		name     string
-		function any
-	}{
-		{"gtk_init_check", &initCheck}, {"gtk_window_new", &windowNew},
-		{"gtk_window_set_title", &windowTitle}, {"gtk_window_set_default_size", &windowSize},
-		{"gtk_container_add", &containerAdd}, {"gtk_container_set_border_width", &border},
-		{"gtk_box_new", &boxNew}, {"gtk_box_pack_start", &pack}, {"gtk_label_new", &labelNew},
-		{"gtk_button_new_with_label", &buttonNew}, {"gtk_label_set_line_wrap", &wrap},
-		{"g_signal_connect_data", &connect}, {"g_timeout_add", &timeout},
-		{"gtk_widget_show_all", &show}, {"gtk_main", &mainLoop}, {"gtk_main_quit", &quit},
-		{"gtk_file_chooser_native_new", &w.nativeNew}, {"gtk_native_dialog_run", &w.nativeRun},
-		{"gtk_native_dialog_destroy", &w.nativeDestroy}, {"gtk_file_chooser_get_filename", &w.getName},
-		{"gtk_file_chooser_set_current_name", &w.setName}, {"strlen", &w.length}, {"g_object_unref", &w.unref},
-		{"g_free", &w.free}, {"gtk_label_set_text", &w.setLabel}, {"gtk_widget_set_sensitive", &w.setSensitive},
-	} {
-		address, err := purego.Dlsym(lib, binding.name)
-		if err != nil {
-			return fmt.Errorf("GTK 3 缺少接口 %s: %w", binding.name, err)
-		}
-		purego.RegisterFunc(binding.function, address)
-	}
-	if initCheck(0, 0) == 0 {
-		return errors.New("无法连接 Linux 桌面，请在图形会话中启动，或使用命令行")
-	}
-	w.window = windowNew(0)
-	windowTitle(w.window, title)
-	windowSize(w.window, 500, 340)
-	if err := registerGTKDrop(w, app, connect); err != nil {
+	var (
+		initCheck   func(uintptr, uintptr) int32
+		windowNew   func(int32) uintptr
+		windowSize  func(uintptr, int32, int32)
+		position    func(uintptr, int32)
+		timeout     func(uint32, uintptr, uintptr) uint32
+		mainLoop    func()
+		quit        func()
+		cssNew      func() uintptr
+		cssLoad     func(uintptr, string, int64, uintptr) int32
+		screen      func() uintptr
+		addProvider func(uintptr, uintptr, uint32)
+		iconName    func(uintptr, string)
+	)
+	w := &gtkWindow{app: app, lib: lib}
+	list := append(w.gtk.bindings(),
+		binding{"gtk_init_check", &initCheck}, binding{"gtk_window_new", &windowNew},
+		binding{"gtk_window_set_default_size", &windowSize}, binding{"gtk_window_set_position", &position},
+		binding{"g_timeout_add", &timeout}, binding{"gtk_main", &mainLoop}, binding{"gtk_main_quit", &quit},
+		binding{"gtk_css_provider_new", &cssNew}, binding{"gtk_css_provider_load_from_data", &cssLoad},
+		binding{"gdk_screen_get_default", &screen},
+		binding{"gtk_style_context_add_provider_for_screen", &addProvider},
+		binding{"gtk_window_set_icon_name", &iconName},
+	)
+	if err := bind(lib, list); err != nil {
 		return err
 	}
-	box := boxNew(1, 12)
-	border(box, 22)
-	containerAdd(w.window, box)
-	pack(box, labelNew("AES-256-GCM · 本地文件加密"), 0, 0, 0)
+	if initCheck(0, 0) == 0 {
+		return errors.New("could not open a window. Start the app from a desktop session, or use the command line (encryption-assistant --help)")
+	}
+	g := &w.gtk
+	provider := cssNew()
+	cssLoad(provider, gtkCSS, -1, 0)
+	addProvider(screen(), provider, 600)
+
+	w.window = windowNew(0)
+	g.windowTitle(w.window, appTitle)
+	iconName(w.window, "dialog-password")
+	windowSize(w.window, 600, 0)
+	position(w.window, 1)
+	w.class(w.window, "ea-window")
+	if err := registerGTKDrop(w, app); err != nil {
+		return err
+	}
+	w.changedCallback = purego.NewCallback(func(_, _ uintptr) {
+		if w.onChanged != nil {
+			w.onChanged()
+		}
+	})
+	w.toggledCallback = purego.NewCallback(func(_, _ uintptr) {
+		if w.onToggled != nil {
+			w.onToggled()
+		}
+	})
+
+	root := g.boxNew(1, 14)
+	g.border(root, 22)
+	g.containerAdd(w.window, root)
+
+	title := w.label("", "ea-title")
+	g.setText(title, appTitle)
+	g.pack(root, title, 0, 0, 0)
+
 	click := purego.NewCallback(func(_ uintptr, index uintptr) {
 		app.action(int(index))
 	})
-	for index, name := range buttons {
-		button := buttonNew(name)
-		w.controls = append(w.controls, button)
-		pack(box, button, 0, 0, 0)
-		connect(button, "clicked", click, uintptr(index), 0, 0)
+	button := func(row uintptr, index int, classes ...string) {
+		b := g.buttonNew(buttonLabels[index])
+		for _, c := range classes {
+			w.class(b, c)
+		}
+		g.connect(b, "clicked", click, uintptr(index), 0, 0)
+		g.pack(row, b, 0, 0, 0)
+		w.controls[index] = b
 	}
-	w.label = labelNew("选择或生成密钥，也可将文件拖入窗口。")
-	wrap(w.label, 1)
-	pack(box, w.label, 1, 1, 0)
+
+	card := func(heading, hint string) (body, name, detail, row uintptr) {
+		body = g.boxNew(1, 6)
+		w.class(body, "ea-card")
+		g.pack(root, body, 0, 0, 0)
+		g.pack(body, w.label(heading, "ea-step"), 0, 0, 0)
+		name = w.label("", "ea-name")
+		g.pack(body, name, 0, 0, 0)
+		detail = w.label("", "ea-detail")
+		g.noShowAll(detail, 1)
+		g.pack(body, detail, 0, 0, 0)
+		row = g.boxNew(0, 8)
+		g.marginTop(row, 6)
+		g.pack(body, row, 0, 0, 0)
+		if hint != "" {
+			h := w.label(hint, "ea-hint")
+			g.marginTop(h, 4)
+			g.pack(body, h, 0, 0, 0)
+		}
+		return
+	}
+
+	var keyRow, filesRow uintptr
+	_, w.keyName, w.keyDetail, keyRow = card(keyHeading, "")
+	button(keyRow, buttonChooseKey)
+	button(keyRow, buttonCreateKey)
+
+	_, w.filesName, w.filesDetail, filesRow = card(filesHeading, filesHint)
+	button(filesRow, buttonAddFiles)
+	button(filesRow, buttonAddFolder)
+	button(filesRow, buttonClear)
+
+	actionCard := g.boxNew(1, 6)
+	w.class(actionCard, "ea-card")
+	g.pack(root, actionCard, 0, 0, 0)
+	g.pack(actionCard, w.label(actionHeading, "ea-step"), 0, 0, 0)
+	actionRow := g.boxNew(0, 10)
+	g.marginTop(actionRow, 4)
+	g.pack(actionCard, actionRow, 0, 0, 0)
+	button(actionRow, buttonEncrypt, "suggested-action", "ea-big")
+	button(actionRow, buttonDecrypt, "ea-big")
+
+	w.statusBox = g.boxNew(1, 8)
+	w.class(w.statusBox, "ea-status")
+	g.pack(root, w.statusBox, 0, 0, 0)
+	statusRow := g.boxNew(0, 12)
+	g.pack(w.statusBox, statusRow, 0, 0, 0)
+	w.status = w.label("", "")
+	g.pack(statusRow, w.status, 1, 1, 0)
+	cancel := g.buttonNew(buttonLabels[buttonCancel])
+	w.class(cancel, "destructive-action")
+	g.connect(cancel, "clicked", click, uintptr(buttonCancel), 0, 0)
+	g.noShowAll(cancel, 1)
+	g.packEnd(statusRow, cancel, 0, 0, 0)
+	w.controls[buttonCancel] = cancel
+	w.progress = g.progressNew()
+	g.noShowAll(w.progress, 1)
+	g.pack(w.statusBox, w.progress, 0, 0, 0)
+	w.lastTone = -1
+
 	app.window = w
-	w.enableControls(true)
-	connect(w.window, "delete-event", purego.NewCallback(func(_, _, _ uintptr) int32 {
-		if app.done != nil {
+	app.refresh()
+	g.connect(w.window, "delete-event", purego.NewCallback(func(_, _, _ uintptr) int32 {
+		if app.busy() {
+			app.say(toneBusy, "Please wait for the current task to finish, or click Cancel first.")
 			return 1
 		}
 		quit()
@@ -109,96 +322,283 @@ func runWindow(app *workflow) error {
 		app.poll()
 		return 1
 	}), 0)
-	show(w.window)
+	g.showAll(w.window)
 	mainLoop()
 	return nil
 }
 
-func (w *gtkWindow) choose(title, name string, action int32) string {
-	accept := "选择"
-	if action == 1 {
-		accept = "保存"
+func (w *gtkWindow) class(widget uintptr, name string) {
+	if name != "" {
+		w.gtk.addClass(w.gtk.styleContext(widget), name)
 	}
-	dialog := w.nativeNew(title, w.window, action, accept, "取消")
-	defer w.unref(dialog)
-	defer w.nativeDestroy(dialog)
-	if action == 1 {
-		w.setName(dialog, name)
+}
+
+func (w *gtkWindow) label(text, class string) uintptr {
+	g := &w.gtk
+	l := g.labelNew(text)
+	g.wrap(l, 1)
+	g.xalign(l, 0)
+	g.maxWidth(l, 64)
+	w.class(l, class)
+	return l
+}
+
+func (w *gtkWindow) render(v view) {
+	g := &w.gtk
+	g.setText(w.keyName, v.keyName)
+	g.setText(w.keyDetail, v.keyDetail)
+	g.setText(w.filesName, v.filesTitle)
+	g.setText(w.filesDetail, v.filesBody)
+	g.setVisible(w.keyDetail, boolInt(v.keyDetail != ""))
+	g.setVisible(w.filesDetail, boolInt(v.filesBody != ""))
+	for label, filled := range map[uintptr]bool{w.keyName: v.keyReady, w.filesName: v.filesReady} {
+		ctx := g.styleContext(label)
+		if filled {
+			g.removeClass(ctx, "ea-name-empty")
+		} else {
+			g.addClass(ctx, "ea-name-empty")
+		}
 	}
-	if w.nativeRun(dialog) != -3 {
-		return ""
+	g.setMarkup(w.status, html.EscapeString(v.status))
+	if v.tone != w.lastTone {
+		ctx := g.styleContext(w.statusBox)
+		for _, c := range toneClasses {
+			g.removeClass(ctx, c)
+		}
+		g.addClass(ctx, toneClasses[v.tone])
+		w.lastTone = v.tone
 	}
-	path := w.getName(dialog)
+	for i, control := range w.controls {
+		var on int32
+		if v.enabled[i] {
+			on = 1
+		}
+		g.setSensitive(control, on)
+	}
+	g.setVisible(w.controls[buttonCancel], boolInt(v.progress >= 0))
+	g.setVisible(w.progress, boolInt(v.progress >= 0))
+	if v.progress >= 0 {
+		g.fraction(w.progress, float64(v.progress)/100)
+	}
+}
+
+func boolInt(b bool) int32 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (w *gtkWindow) chooser(title string, action int32, accept string) uintptr {
+	return w.gtk.nativeNew(title, w.window, action, accept, "Cancel")
+}
+
+func (w *gtkWindow) finish(dialog uintptr) {
+	w.gtk.nativeDestroy(dialog)
+	w.gtk.unref(dialog)
+}
+
+func (w *gtkWindow) filename(dialog uintptr) string {
+	path := w.gtk.getName(dialog)
 	if path == nil {
 		return ""
 	}
-	defer w.free(path)
-	return string(unsafe.Slice(path, w.length(path)))
+	defer w.gtk.free(unsafe.Pointer(path))
+	return string(unsafe.Slice(path, w.gtk.length(path)))
 }
 
-func (w *gtkWindow) pick(title string) string       { return w.choose(title, "", 0) }
-func (w *gtkWindow) save(title, name string) string { return w.choose(title, name, 1) }
-func (w *gtkWindow) status(text string)             { w.setLabel(w.label, text) }
-func (w *gtkWindow) enableControls(enabled bool) {
-	for index, control := range w.controls {
-		var value int32
-		if enabled != (index == cancelButton) {
-			value = 1
+func (w *gtkWindow) pickKey(title string) string {
+	dialog := w.chooser(title, 0, "Use this key")
+	defer w.finish(dialog)
+	if w.gtk.nativeRun(dialog) != -3 {
+		return ""
+	}
+	return w.filename(dialog)
+}
+
+func (w *gtkWindow) pickFiles(title string) []string {
+	dialog := w.chooser(title, 0, "Add")
+	defer w.finish(dialog)
+	w.gtk.selectMultiple(dialog, 1)
+	if w.gtk.nativeRun(dialog) != -3 {
+		return nil
+	}
+	list := w.gtk.getNames(dialog)
+	defer w.gtk.slistFree(list)
+	var paths []string
+	for item := list; item != nil; item = item.next {
+		raw := (*byte)(item.data)
+		paths = append(paths, string(unsafe.Slice(raw, w.gtk.length(raw))))
+		w.gtk.free(item.data)
+	}
+	return paths
+}
+
+func (w *gtkWindow) pickFolder(title, start string) string {
+	dialog := w.chooser(title, 2, "Select folder")
+	defer w.finish(dialog)
+	if start != "" {
+		w.gtk.currentFolder(dialog, start)
+	}
+	if w.gtk.nativeRun(dialog) != -3 {
+		return ""
+	}
+	return w.filename(dialog)
+}
+
+func (w *gtkWindow) save(title, dir, name string) string {
+	dialog := w.chooser(title, 1, "Save")
+	defer w.finish(dialog)
+	if dir != "" {
+		w.gtk.currentFolder(dialog, dir)
+	}
+	w.gtk.setName(dialog, name)
+	if w.gtk.nativeRun(dialog) != -3 {
+		return ""
+	}
+	return w.filename(dialog)
+}
+
+// passphraseDialog builds a modal dialog with the given passphrase entries.
+type passphraseDialog struct {
+	dialog, body, message uintptr
+	entries               []uintptr
+}
+
+func (w *gtkWindow) newPassphraseDialog(title, heading, message, accept string, fields []string) *passphraseDialog {
+	g := &w.gtk
+	d := &passphraseDialog{dialog: g.dialogNew()}
+	g.windowTitle(d.dialog, title)
+	g.transient(d.dialog, w.window)
+	g.modal(d.dialog, 1)
+	g.resizable(d.dialog, 0)
+	g.addButton(d.dialog, "Cancel", -6)
+	ok := g.addButton(d.dialog, accept, -5)
+	w.class(ok, "suggested-action")
+	g.defaultResponse(d.dialog, -5)
+	content := g.contentArea(d.dialog)
+	d.body = g.boxNew(1, 8)
+	g.border(d.body, 18)
+	g.pack(content, d.body, 1, 1, 0)
+	h := w.label(heading, "ea-name")
+	g.maxWidth(h, 48)
+	g.pack(d.body, h, 0, 0, 0)
+	d.message = w.label(message, "ea-message")
+	g.maxWidth(d.message, 48)
+	g.pack(d.body, d.message, 0, 0, 0)
+	for _, field := range fields {
+		l := w.label(field, "")
+		g.marginTop(l, 6)
+		g.pack(d.body, l, 0, 0, 0)
+		entry := g.entryNew()
+		g.entryVisibility(entry, 0)
+		g.entryActivates(entry, 1)
+		g.connect(entry, "changed", w.changedCallback, 0, 0, 0)
+		g.pack(d.body, entry, 0, 0, 0)
+		d.entries = append(d.entries, entry)
+	}
+	return d
+}
+
+func (w *gtkWindow) addShowToggle(d *passphraseDialog) {
+	g := &w.gtk
+	check := g.checkNew("Show passphrase")
+	g.connect(check, "toggled", w.toggledCallback, 0, 0, 0)
+	g.pack(d.body, check, 0, 0, 0)
+	w.onToggled = func() {
+		for _, e := range d.entries {
+			g.entryVisibility(e, g.toggleActive(check))
 		}
-		w.setSensitive(control, value)
 	}
 }
 
-func (w *gtkWindow) secret(title string) ([]byte, error) {
-	var dialogNew, entryNew func() uintptr
-	var label func(uintptr, string)
-	var transient func(uintptr, uintptr)
-	var modal, visibility, activatesDefault, defaultResponse func(uintptr, int32)
-	var addButton func(uintptr, string, int32) uintptr
-	var content func(uintptr) uintptr
-	var add func(uintptr, uintptr)
-	var run func(uintptr) int32
-	var show, destroy, focus func(uintptr)
-	var text func(uintptr) *byte
-	var setText func(uintptr, string)
-	for _, binding := range []struct {
-		name     string
-		function any
-	}{
-		{"gtk_dialog_new", &dialogNew}, {"gtk_entry_new", &entryNew}, {"gtk_window_set_title", &label},
-		{"gtk_window_set_transient_for", &transient}, {"gtk_window_set_modal", &modal},
-		{"gtk_entry_set_visibility", &visibility}, {"gtk_entry_set_activates_default", &activatesDefault},
-		{"gtk_dialog_set_default_response", &defaultResponse}, {"gtk_dialog_add_button", &addButton},
-		{"gtk_dialog_get_content_area", &content}, {"gtk_container_add", &add},
-		{"gtk_dialog_run", &run}, {"gtk_widget_show_all", &show}, {"gtk_widget_destroy", &destroy},
-		{"gtk_widget_grab_focus", &focus}, {"gtk_entry_get_text", &text}, {"gtk_entry_set_text", &setText},
-	} {
-		address, err := purego.Dlsym(w.lib, binding.name)
-		if err != nil {
-			return nil, err
-		}
-		purego.RegisterFunc(binding.function, address)
+func (w *gtkWindow) entryValue(entry uintptr) []byte {
+	value := w.gtk.entryText(entry)
+	return append([]byte(nil), unsafe.Slice(value, w.gtk.length(value))...)
+}
+
+func (w *gtkWindow) unlock(keyName string, retry bool) ([]byte, error) {
+	d := w.newPassphraseDialog("Unlock key", "Unlock your key", unlockMessage(keyName, retry), "Unlock", []string{"Passphrase"})
+	if retry {
+		w.class(d.message, "ea-warning")
 	}
-	dialog := dialogNew()
-	defer destroy(dialog)
-	label(dialog, title)
-	transient(dialog, w.window)
-	modal(dialog, 1)
-	entry := entryNew()
-	visibility(entry, 0)
-	add(content(dialog), entry)
-	addButton(dialog, "确定", -5)
-	addButton(dialog, "取消", -6)
-	defaultResponse(dialog, -5)
-	activatesDefault(entry, 1)
-	show(dialog)
-	focus(entry)
-	if run(dialog) != -5 {
+	w.addShowToggle(d)
+	w.onChanged = func() {
+		w.gtk.responseSensitive(d.dialog, -5, boolInt(w.gtk.length(w.gtk.entryText(d.entries[0])) > 0))
+	}
+	w.onChanged()
+	var secret []byte
+	if !w.runWith(d, func() { secret = w.entryValue(d.entries[0]) }) {
 		return nil, context.Canceled
 	}
-	value := text(entry)
-	secret := append([]byte(nil), unsafe.Slice(value, w.length(value))...)
-	setText(entry, "")
+	return secret, nil
+}
+
+// runWith runs the dialog and, if accepted, reads values before the entries
+// are cleared.
+func (w *gtkWindow) runWith(d *passphraseDialog, read func()) bool {
+	g := &w.gtk
+	defer func() {
+		w.onChanged, w.onToggled = nil, nil
+		for _, e := range d.entries {
+			g.entrySetText(e, "")
+		}
+		g.destroy(d.dialog)
+	}()
+	g.showAll(d.dialog)
+	g.focus(d.entries[0])
+	if g.dialogRun(d.dialog) != -5 {
+		return false
+	}
+	read()
+	return true
+}
+
+func (w *gtkWindow) create() ([]byte, error) {
+	g := &w.gtk
+	d := w.newPassphraseDialog("Create a passphrase", "Protect your new key", createIntro, "Create key",
+		[]string{"Passphrase", "Type it again to confirm"})
+	needs := w.label("Your passphrase needs:", "")
+	g.marginTop(needs, 8)
+	g.pack(d.body, needs, 0, 0, 0)
+	rules, _ := passphraseStatus(nil, nil)
+	labels := make([]uintptr, len(rules))
+	for i := range rules {
+		labels[i] = w.label("", "")
+		g.pack(d.body, labels[i], 0, 0, 0)
+	}
+	w.addShowToggle(d)
+	w.onChanged = func() {
+		first, second := w.entryValue(d.entries[0]), w.entryValue(d.entries[1])
+		rules, ok := passphraseStatus(first, second)
+		clear(first)
+		clear(second)
+		for i, rule := range rules {
+			mark, class, drop := "○  ", "ea-rule-unmet", "ea-rule-met"
+			if rule.Met {
+				mark, class, drop = "✓  ", "ea-rule-met", "ea-rule-unmet"
+			}
+			g.setText(labels[i], mark+rule.Label)
+			ctx := g.styleContext(labels[i])
+			g.removeClass(ctx, drop)
+			g.addClass(ctx, class)
+		}
+		g.responseSensitive(d.dialog, -5, boolInt(ok))
+	}
+	w.onChanged()
+	var secret []byte
+	ok := w.runWith(d, func() {
+		first, second := w.entryValue(d.entries[0]), w.entryValue(d.entries[1])
+		defer clear(second)
+		if _, valid := passphraseStatus(first, second); valid {
+			secret = first
+		} else {
+			clear(first)
+		}
+	})
+	if !ok || secret == nil {
+		return nil, context.Canceled
+	}
 	return secret, nil
 }
 
@@ -207,42 +607,36 @@ type gtkTargetEntry struct {
 	Flags, Info uint32
 }
 
-func registerGTKDrop(w *gtkWindow, app *workflow, connect func(uintptr, string, uintptr, uintptr, uintptr, int32) uint64) error {
+func registerGTKDrop(w *gtkWindow, app *workflow) error {
 	var destination func(uintptr, int32, *gtkTargetEntry, int32, int32)
 	var uris func(uintptr) **byte
 	var freeVector func(**byte)
-	for _, binding := range []struct {
-		name     string
-		function any
-	}{
+	if err := bind(w.lib, []binding{
 		{"gtk_drag_dest_set", &destination}, {"gtk_selection_data_get_uris", &uris}, {"g_strfreev", &freeVector},
-	} {
-		address, err := purego.Dlsym(w.lib, binding.name)
-		if err != nil {
-			return err
-		}
-		purego.RegisterFunc(binding.function, address)
+	}); err != nil {
+		return err
 	}
 	mime := []byte("text/uri-list\x00")
 	target := gtkTargetEntry{Name: &mime[0]}
 	destination(w.window, 7, &target, 1, 2)
 	runtime.KeepAlive(mime)
-	connect(w.window, "drag-data-received", purego.NewCallback(func(_ uintptr, _ uintptr, _ int32, _ int32, selection uintptr, _ uint32, _ uint32, _ uintptr) {
+	w.gtk.connect(w.window, "drag-data-received", purego.NewCallback(func(_ uintptr, _ uintptr, _ int32, _ int32, selection uintptr, _ uint32, _ uint32, _ uintptr) {
 		vector := uris(selection)
 		if vector == nil {
 			return
 		}
 		defer freeVector(vector)
 		var paths []string
-		for index := 0; index <= 32; index++ {
+		for index := 0; index <= maxItems; index++ {
 			raw := *(**byte)(unsafe.Add(unsafe.Pointer(vector), uintptr(index)*unsafe.Sizeof(vector)))
 			if raw == nil {
 				break
 			}
-			if index == 32 {
+			if index == maxItems {
+				app.say(toneError, fmt.Sprintf("You can add up to %d items at a time.", maxItems))
 				return
 			}
-			value, err := url.Parse(string(unsafe.Slice(raw, w.length(raw))))
+			value, err := url.Parse(string(unsafe.Slice(raw, w.gtk.length(raw))))
 			if err != nil || value.Scheme != "file" || (value.Host != "" && value.Host != "localhost") || value.RawQuery != "" || value.Fragment != "" {
 				return
 			}

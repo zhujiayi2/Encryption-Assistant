@@ -7,28 +7,79 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
 
 const (
-	keyFileMagic       = "EAFKEY1\n"
-	keySaltSize        = 16
-	keyNonceSize       = 12
-	keyHeaderSize      = len(keyFileMagic) + keySaltSize + keyNonceSize
-	keyFileSize        = keyHeaderSize + KeySize + 16
-	minPassphraseRunes = 16
-	maxPassphraseBytes = 1024
+	keyFileMagic        = "EAFKEY1\n"
+	keySaltSize         = 16
+	keyNonceSize        = 12
+	keyHeaderSize       = len(keyFileMagic) + keySaltSize + keyNonceSize
+	keyFileSize         = keyHeaderSize + KeySize + 16
+	MinPassphraseLength = 8
+	maxPassphraseBytes  = 1024
 )
 
-var ErrInvalidKeyFile = errors.New("invalid key file or incorrect passphrase")
+var ErrInvalidKeyFile = errors.New("the passphrase is incorrect, or this is not a valid key file")
+
+// PassphraseRequirement is one rule a new passphrase must meet.
+type PassphraseRequirement struct {
+	Label string
+	Met   bool
+}
+
+// CheckPassphrase reports each rule for a new passphrase and whether it is met.
+// Existing protected keys are unlocked with whatever passphrase they were
+// created with; these rules apply only when a key is protected.
+func CheckPassphrase(passphrase []byte) []PassphraseRequirement {
+	var upper, lower, special bool
+	for _, r := range string(passphrase) {
+		switch {
+		case unicode.IsUpper(r):
+			upper = true
+		case unicode.IsLower(r):
+			lower = true
+		case !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsSpace(r) && unicode.IsGraphic(r):
+			special = true
+		}
+	}
+	return []PassphraseRequirement{
+		{"At least 8 characters", utf8.RuneCount(passphrase) >= MinPassphraseLength},
+		{"An uppercase letter (A-Z)", upper},
+		{"A lowercase letter (a-z)", lower},
+		{"A special character, e.g. ! @ # $ % & *", special},
+	}
+}
+
+// ValidatePassphrase returns an error naming every rule a new passphrase misses.
+func ValidatePassphrase(passphrase []byte) error {
+	if len(passphrase) > maxPassphraseBytes {
+		return errors.New("the passphrase is too long (maximum 1024 bytes)")
+	}
+	if !utf8.Valid(passphrase) {
+		return errors.New("the passphrase contains unsupported characters")
+	}
+	var missing []string
+	for _, rule := range CheckPassphrase(passphrase) {
+		if !rule.Met {
+			missing = append(missing, strings.ToLower(rule.Label[:1])+rule.Label[1:])
+		}
+	}
+	if len(missing) > 0 {
+		return errors.New("the passphrase still needs: " + strings.Join(missing, "; "))
+	}
+	return nil
+}
 
 // ProtectKey wraps a master key without changing the EAF v2 container format.
 func ProtectKey(key Key, passphrase []byte) ([]byte, error) {
 	defer clear(key[:])
-	if len(passphrase) > maxPassphraseBytes || !utf8.Valid(passphrase) || utf8.RuneCount(passphrase) < minPassphraseRunes {
-		return nil, errors.New("passphrase must be valid UTF-8, contain at least 16 characters, and be at most 1024 bytes")
+	if err := ValidatePassphrase(passphrase); err != nil {
+		return nil, err
 	}
 	header := make([]byte, keyHeaderSize, keyFileSize)
 	copy(header, keyFileMagic)
@@ -56,7 +107,7 @@ func LoadKeyRequiringProtection(r io.Reader, prompt func() ([]byte, error), requ
 	}
 	if len(data) == KeySize {
 		if required {
-			return Key{}, errors.New("local policy requires a passphrase-protected key file")
+			return Key{}, errors.New("your organisation's policy requires a passphrase-protected key file")
 		}
 		return Key(data), nil
 	}

@@ -1,9 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Encryption Assistant
-Name[zh_CN]=文件加密助手
-Comment=Encrypt and verify local files
-Comment[zh_CN]=加密和验证本地文件
+Comment=Encrypt, decrypt and verify local files
 Exec=encryption-assistant ui
 Icon=dialog-password
 Terminal=false

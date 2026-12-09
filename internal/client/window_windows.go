@@ -3,16 +3,60 @@ package client
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"syscall"
+	"unicode/utf16"
+	"unicode/utf8"
 	"unsafe"
 )
 
 var (
-	user    = syscall.NewLazyDLL("user32.dll")
-	kernel  = syscall.NewLazyDLL("kernel32.dll")
-	dialogs = syscall.NewLazyDLL("comdlg32.dll")
-	shell   = syscall.NewLazyDLL("shell32.dll")
+	user     = syscall.NewLazyDLL("user32.dll")
+	kernel   = syscall.NewLazyDLL("kernel32.dll")
+	gdi      = syscall.NewLazyDLL("gdi32.dll")
+	dialogs  = syscall.NewLazyDLL("comdlg32.dll")
+	shell    = syscall.NewLazyDLL("shell32.dll")
+	ole      = syscall.NewLazyDLL("ole32.dll")
+	comctl   = syscall.NewLazyDLL("comctl32.dll")
+	procSend = user.NewProc("SendMessageW")
 )
+
+const (
+	wsChild, wsVisible, wsTabStop  = 0x40000000, 0x10000000, 0x00010000
+	ssNoPrefix, ssEndEllipsis      = 0x80, 0x4000
+	ssPathEllipsis                 = 0x8000
+	bsDefault, bsCheckbox, bsOwner = 0x1, 0x3, 0xB
+
+	wmDestroy, wmPaint, wmClose = 0x0002, 0x000F, 0x0010
+	wmSetFont, wmDrawItem       = 0x0030, 0x002B
+	wmCommand, wmTimer          = 0x0111, 0x0113
+	wmCtlColorBtn               = 0x0135
+	wmCtlColorStatic            = 0x0138
+	wmDropFiles                 = 0x0233
+	wmPrintClient               = 0x0318
+)
+
+func rgb(r, g, b uint32) uint32 { return r | g<<8 | b<<16 }
+
+var (
+	colourBackground = rgb(243, 244, 246)
+	colourCard       = rgb(255, 255, 255)
+	colourBorder     = rgb(222, 225, 230)
+	colourAccent     = rgb(37, 99, 235)
+	colourAccentDown = rgb(29, 78, 186)
+	colourDisabled   = rgb(203, 208, 215)
+	colourText       = rgb(31, 41, 55)
+	colourMuted      = rgb(100, 108, 120)
+	colourGood       = rgb(21, 128, 61)
+	colourBad        = rgb(185, 28, 28)
+	toneColours      = map[tone]uint32{
+		toneGuide: rgb(232, 240, 254), toneBusy: rgb(234, 236, 239),
+		toneSuccess: rgb(220, 245, 231), toneError: rgb(253, 228, 228),
+	}
+)
+
+type winRect struct{ Left, Top, Right, Bottom int32 }
 
 type winClass struct {
 	Size, Style                        uint32
@@ -30,6 +74,21 @@ type winMessage struct {
 	Time           uint32
 	X, Y           int32
 	Private        uint32
+}
+
+type paintStruct struct {
+	DC                 uintptr
+	Erase              int32
+	Paint              winRect
+	Restore, IncUpdate int32
+	Reserved           [32]byte
+}
+
+type drawItem struct {
+	CtlType, CtlID, ItemID, ItemAction, ItemState uint32
+	Item, DC                                      uintptr
+	Rect                                          winRect
+	Data                                          uintptr
 }
 
 type openFileName struct {
@@ -51,9 +110,39 @@ type openFileName struct {
 	ReservedFlags, ExtendedFlags uint32
 }
 
+type actCtx struct {
+	Size, Flags            uint32
+	Source                 *uint16
+	Architecture, Language uint16
+	AssemblyDirectory      *uint16
+	ResourceName           uintptr
+	ApplicationName        *uint16
+	Module                 uintptr
+}
+
+// paint describes how a static control or button is coloured.
+type paint struct {
+	brush  uintptr
+	colour uint32
+}
+
 type winWindow struct {
-	handle, label uintptr
-	controls      []uintptr
+	app      *workflow
+	handle   uintptr
+	instance uintptr
+	dpi      int32
+	fonts    map[string]uintptr
+	brushes  map[uint32]uintptr
+
+	keyName, keyDetail, filesName, filesDetail uintptr
+	status, progress                           uintptr
+	controls                                   [buttonCount]uintptr
+	cards                                      []winRect
+	banner                                     winRect
+	tone                                       tone
+	painted                                    map[uintptr]paint
+	texts                                      map[uintptr]string
+
 	promptProc    uintptr
 	promptHandler func(uintptr, uint32, uintptr, uintptr) uintptr
 }
@@ -63,88 +152,363 @@ func wide(text string) *uint16 {
 	return value
 }
 
+func ptr[T any](v *T) uintptr { return uintptr(unsafe.Pointer(v)) }
+
+func send(handle uintptr, msg uint32, wp, lp uintptr) uintptr {
+	result, _, _ := procSend.Call(handle, uintptr(msg), wp, lp)
+	return result
+}
+
+// at reinterprets a message parameter that carries a pointer.
+func at[T any](lp *uintptr) *T { return *(**T)(unsafe.Pointer(lp)) }
+
+func (w *winWindow) s(v int32) int32 { return v * w.dpi / 96 }
+
+func (w *winWindow) brush(colour uint32) uintptr {
+	if b, ok := w.brushes[colour]; ok {
+		return b
+	}
+	b, _, _ := gdi.NewProc("CreateSolidBrush").Call(uintptr(colour))
+	w.brushes[colour] = b
+	return b
+}
+
+func (w *winWindow) font(name string, points float64, weight int) uintptr {
+	key := fmt.Sprint(name, points, weight)
+	if f, ok := w.fonts[key]; ok {
+		return f
+	}
+	height := -int32(points*float64(w.dpi)/72 + 0.5)
+	f, _, _ := gdi.NewProc("CreateFontW").Call(uintptr(height), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0,
+		ptr(wide("Segoe UI")))
+	w.fonts[key] = f
+	return f
+}
+
+// enableVisualStyles activates Common Controls 6 for this thread, so buttons,
+// edits and the progress bar use the modern Windows look.
+func enableVisualStyles() {
+	file, err := os.CreateTemp("", "encryption-assistant-*.manifest")
+	if err != nil {
+		return
+	}
+	name := file.Name()
+	defer os.Remove(name)
+	_, err = file.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+<dependency><dependentAssembly><assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/></dependentAssembly></dependency>
+</assembly>`)
+	file.Close()
+	if err != nil {
+		return
+	}
+	ctx := actCtx{Source: wide(name)}
+	ctx.Size = uint32(unsafe.Sizeof(ctx))
+	handle, _, _ := kernel.NewProc("CreateActCtxW").Call(ptr(&ctx))
+	if handle == ^uintptr(0) {
+		return
+	}
+	var cookie uintptr
+	kernel.NewProc("ActivateActCtx").Call(handle, ptr(&cookie))
+	init := struct{ Size, Classes uint32 }{8, 0x20 | 0xFF}
+	comctl.NewProc("InitCommonControlsEx").Call(ptr(&init))
+}
+
+func systemDPI() int32 {
+	if proc := user.NewProc("SetProcessDpiAwarenessContext"); proc.Find() == nil {
+		proc.Call(^uintptr(1)) // DPI_AWARENESS_CONTEXT_SYSTEM_AWARE
+	} else if proc := user.NewProc("SetProcessDPIAware"); proc.Find() == nil {
+		proc.Call()
+	}
+	if proc := user.NewProc("GetDpiForSystem"); proc.Find() == nil {
+		if dpi, _, _ := proc.Call(); dpi >= 96 {
+			return int32(dpi)
+		}
+	}
+	dc, _, _ := user.NewProc("GetDC").Call(0)
+	defer user.NewProc("ReleaseDC").Call(0, dc)
+	if dpi, _, _ := gdi.NewProc("GetDeviceCaps").Call(dc, 90); dpi >= 96 {
+		return int32(dpi)
+	}
+	return 96
+}
+
 func runWindow(app *workflow) error {
+	dpi := systemDPI()
+	enableVisualStyles()
+	ole.NewProc("CoInitializeEx").Call(0, 0x2)
 	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
 	cursor, _, _ := user.NewProc("LoadCursorW").Call(0, 32512)
+	icon, _, _ := user.NewProc("LoadIconW").Call(0, 32518) // IDI_SHIELD
 	defWindow := user.NewProc("DefWindowProcW")
-	w := &winWindow{}
+	w := &winWindow{app: app, instance: instance, dpi: dpi, fonts: map[string]uintptr{}, brushes: map[uint32]uintptr{},
+		painted: map[uintptr]paint{}, texts: map[uintptr]string{}}
 	callback := syscall.NewCallback(func(handle uintptr, msg uint32, wp, lp uintptr) uintptr {
 		switch msg {
-		case 0x0111: // WM_COMMAND
+		case wmCommand:
 			id := int(wp & 0xffff)
-			if id >= 100 && id < 100+len(buttons) {
+			if id >= 100 && id < 100+buttonCount && wp>>16 == 0 {
 				app.action(id - 100)
 				return 0
 			}
-		case 0x0233: // WM_DROPFILES
-			app.drop(droppedWindows(wp))
+		case wmDropFiles:
+			if paths := droppedWindows(wp); paths != nil {
+				app.drop(paths)
+			} else {
+				app.say(toneError, fmt.Sprintf("You can drop up to %d items at a time.", maxItems))
+			}
 			return 0
-		case 0x0113: // WM_TIMER
+		case wmTimer:
 			app.poll()
-		case 0x0010: // WM_CLOSE
-			if app.done != nil {
+			return 0
+		case wmPaint:
+			var ps paintStruct
+			dc, _, _ := user.NewProc("BeginPaint").Call(handle, ptr(&ps))
+			w.paint(dc)
+			user.NewProc("EndPaint").Call(handle, ptr(&ps))
+			return 0
+		case wmPrintClient:
+			w.paint(wp)
+			return 0
+		case wmCtlColorStatic, wmCtlColorBtn:
+			if p, ok := w.painted[lp]; ok {
+				gdi.NewProc("SetTextColor").Call(wp, uintptr(p.colour))
+				gdi.NewProc("SetBkMode").Call(wp, 1)
+				if lp == w.status || p.brush == 0 {
+					return w.brush(toneColours[w.tone])
+				}
+				return p.brush
+			}
+		case wmDrawItem:
+			w.drawPrimary(at[drawItem](&lp))
+			return 1
+		case wmClose:
+			if app.busy() {
+				app.say(toneBusy, "Please wait for the current task to finish, or click Cancel first.")
 				return 0
 			}
-		case 0x0002: // WM_DESTROY
+		case wmDestroy:
 			user.NewProc("PostQuitMessage").Call(0)
 			return 0
 		}
 		result, _, _ := defWindow.Call(handle, uintptr(msg), wp, lp)
 		return result
 	})
-	class := winClass{Proc: callback, Instance: instance, Cursor: cursor, Background: 16, ClassName: wide("EncryptionAssistantWindow")}
+	class := winClass{Proc: callback, Instance: instance, Cursor: cursor, Icon: icon, SmallIcon: icon,
+		Background: w.brush(colourBackground), ClassName: wide("EncryptionAssistantWindow")}
 	class.Size = uint32(unsafe.Sizeof(class))
-	if atom, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
-		return fmt.Errorf("注册窗口失败: %w", err)
+	if atom, _, err := user.NewProc("RegisterClassExW").Call(ptr(&class)); atom == 0 {
+		return fmt.Errorf("could not register the window: %w", err)
 	}
+	const style = 0x00CA0000 // caption, system menu, minimise box
+	width, height := w.s(600), w.s(628)
+	frame := winRect{Right: width, Bottom: height}
+	user.NewProc("AdjustWindowRectEx").Call(ptr(&frame), style, 0, 0x10)
 	create := user.NewProc("CreateWindowExW")
-	handle, _, err := create.Call(0, uintptr(unsafe.Pointer(class.ClassName)), uintptr(unsafe.Pointer(wide(title))), 0x00CA0000,
-		0x80000000, 0x80000000, 540, 374, 0, 0, instance, 0)
+	handle, _, err := create.Call(0x10, ptr(class.ClassName), ptr(wide(appTitle)), style,
+		0x80000000, 0x80000000, uintptr(frame.Right-frame.Left), uintptr(frame.Bottom-frame.Top), 0, 0, instance, 0)
 	if handle == 0 {
-		return fmt.Errorf("创建窗口失败: %w", err)
+		return fmt.Errorf("could not create the window: %w", err)
 	}
 	w.handle = handle
 	app.window = w
 	shell.NewProc("DragAcceptFiles").Call(handle, 1)
-	font, _, _ := syscall.NewLazyDLL("gdi32.dll").NewProc("GetStockObject").Call(17)
-	add := func(kind, text string, y, height, style, id uintptr) uintptr {
-		control, _, _ := create.Call(0, uintptr(unsafe.Pointer(wide(kind))), uintptr(unsafe.Pointer(wide(text))), 0x50000000|style,
-			24, y, 475, height, handle, id, instance, 0)
-		user.NewProc("SendMessageW").Call(control, 0x0030, font, 1)
-		return control
-	}
-	add("STATIC", "AES-256-GCM · 本地文件加密", 18, 24, 0, 0)
-	for i, name := range buttons {
-		w.controls = append(w.controls, add("BUTTON", name, uintptr(53+i*42), 34, 0x10000, uintptr(100+i)))
-	}
-	w.label = add("STATIC", "选择或生成密钥，也可将文件拖入窗口。", 270, 55, 0, 0)
-	w.enableControls(true)
+	w.layout()
+	app.refresh()
 	user.NewProc("SetTimer").Call(handle, 1, 70, 0)
 	user.NewProc("ShowWindow").Call(handle, 5)
+	user.NewProc("UpdateWindow").Call(handle)
 	var message winMessage
 	getMessage := user.NewProc("GetMessageW")
+	dialogMessage := user.NewProc("IsDialogMessageW")
 	translate := user.NewProc("TranslateMessage")
 	dispatch := user.NewProc("DispatchMessageW")
 	for {
-		result, _, err := getMessage.Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0)
+		result, _, err := getMessage.Call(ptr(&message), 0, 0, 0)
 		switch int32(result) {
 		case 0:
 			return nil
 		case -1:
-			return fmt.Errorf("消息循环失败: %w", err)
+			return fmt.Errorf("the window stopped responding: %w", err)
 		}
-		translate.Call(uintptr(unsafe.Pointer(&message)))
-		dispatch.Call(uintptr(unsafe.Pointer(&message)))
+		if handled, _, _ := dialogMessage.Call(handle, ptr(&message)); handled == 0 {
+			translate.Call(ptr(&message))
+			dispatch.Call(ptr(&message))
+		}
 	}
 }
 
-func (w *winWindow) choose(title, name string, save bool) string {
-	buffer := make([]uint16, 32768)
+func (w *winWindow) control(parent uintptr, class, text string, style uintptr, x, y, width, height int32, id uintptr, font uintptr, p paint) uintptr {
+	c, _, _ := user.NewProc("CreateWindowExW").Call(0, ptr(wide(class)), ptr(wide(text)), wsChild|wsVisible|style,
+		uintptr(w.s(x)), uintptr(w.s(y)), uintptr(w.s(width)), uintptr(w.s(height)), parent, id, w.instance, 0)
+	send(c, wmSetFont, font, 1)
+	w.painted[c] = p
+	return c
+}
+
+func (w *winWindow) layout() {
+	body := w.font("body", 9, 400)
+	card := paint{w.brush(colourCard), colourText}
+	muted := paint{w.brush(colourCard), colourMuted}
+	label := func(text string, x, y, width, height int32, font uintptr, p paint, style uintptr) uintptr {
+		return w.control(w.handle, "STATIC", text, ssNoPrefix|style, x, y, width, height, 0, font, p)
+	}
+	button := func(index int, x, y, width, height int32, style uintptr) {
+		w.controls[index] = w.control(w.handle, "BUTTON", buttonLabels[index], wsTabStop|style, x, y, width, height,
+			uintptr(100+index), body, paint{w.brush(colourCard), colourText})
+	}
+	label(appTitle, 24, 18, 552, 40, w.font("title", 19, 700), paint{w.brush(colourBackground), colourText}, 0)
+
+	section := func(top, height int32, heading, hint string, hintTop int32) {
+		w.cards = append(w.cards, winRect{w.s(24), w.s(top), w.s(576), w.s(top + height)})
+		label(heading, 42, top+14, 516, 20, w.font("heading", 10, 700), paint{w.brush(colourCard), colourAccent}, 0)
+		if hint != "" {
+			label(hint, 42, top+hintTop, 516, 20, w.font("hint", 8, 400), muted, 0)
+		}
+	}
+	section(70, 136, keyHeading, "", 0)
+	w.keyName = label("", 42, 106, 516, 22, w.font("name", 11, 600), card, ssEndEllipsis)
+	w.keyDetail = label("", 42, 130, 516, 20, body, muted, ssPathEllipsis)
+	button(buttonChooseKey, 42, 156, 128, 32, 0)
+	button(buttonCreateKey, 178, 156, 150, 32, 0)
+
+	section(220, 164, filesHeading, filesHint, 132)
+	w.filesName = label("", 42, 256, 516, 22, w.font("name", 11, 600), card, ssEndEllipsis)
+	w.filesDetail = label("", 42, 280, 516, 20, body, muted, ssEndEllipsis)
+	button(buttonAddFiles, 42, 306, 112, 32, 0)
+	button(buttonAddFolder, 162, 306, 120, 32, 0)
+	button(buttonClear, 290, 306, 104, 32, 0)
+
+	section(398, 104, actionHeading, "", 0)
+	button(buttonEncrypt, 42, 436, 140, 40, bsOwner)
+	send(w.controls[buttonEncrypt], wmSetFont, w.font("primary", 10, 600), 1)
+	button(buttonDecrypt, 192, 436, 140, 40, 0)
+	send(w.controls[buttonDecrypt], wmSetFont, w.font("primary", 10, 600), 1)
+
+	w.banner = winRect{w.s(24), w.s(516), w.s(576), w.s(608)}
+	w.status = label("", 40, 528, 400, 56, body, paint{0, colourText}, 0)
+	w.controls[buttonCancel] = w.control(w.handle, "BUTTON", buttonLabels[buttonCancel], wsTabStop, 464, 538, 96, 32,
+		100+buttonCancel, body, paint{0, colourText})
+	w.progress = w.control(w.handle, "msctls_progress32", "", 0, 40, 590, 400, 8, 0, 0, paint{})
+}
+
+func (w *winWindow) round(dc uintptr, r winRect, fill, border uint32, radius int32) {
+	pen := uintptr(0)
+	if fill == border {
+		pen, _, _ = gdi.NewProc("GetStockObject").Call(8) // NULL_PEN
+	} else {
+		pen, _, _ = gdi.NewProc("CreatePen").Call(0, uintptr(w.s(1)), uintptr(border))
+		defer gdi.NewProc("DeleteObject").Call(pen)
+	}
+	selectObject := gdi.NewProc("SelectObject")
+	oldPen, _, _ := selectObject.Call(dc, pen)
+	oldBrush, _, _ := selectObject.Call(dc, w.brush(fill))
+	gdi.NewProc("RoundRect").Call(dc, uintptr(r.Left), uintptr(r.Top), uintptr(r.Right), uintptr(r.Bottom),
+		uintptr(w.s(radius)), uintptr(w.s(radius)))
+	selectObject.Call(dc, oldPen)
+	selectObject.Call(dc, oldBrush)
+}
+
+func (w *winWindow) paint(dc uintptr) {
+	var client winRect
+	user.NewProc("GetClientRect").Call(w.handle, ptr(&client))
+	user.NewProc("FillRect").Call(dc, ptr(&client), w.brush(colourBackground))
+	for _, card := range w.cards {
+		w.round(dc, card, colourCard, colourBorder, 14)
+	}
+	colour := toneColours[w.tone]
+	w.round(dc, w.banner, colour, colour, 12)
+}
+
+func (w *winWindow) drawPrimary(item *drawItem) {
+	fill := colourAccent
+	switch {
+	case item.ItemState&4 != 0: // disabled
+		fill = colourDisabled
+	case item.ItemState&1 != 0: // pressed
+		fill = colourAccentDown
+	}
+	user.NewProc("FillRect").Call(item.DC, ptr(&item.Rect), w.brush(colourCard))
+	w.round(item.DC, item.Rect, fill, fill, 8)
+	gdi.NewProc("SetBkMode").Call(item.DC, 1)
+	gdi.NewProc("SetTextColor").Call(item.DC, uintptr(rgb(255, 255, 255)))
+	old, _, _ := gdi.NewProc("SelectObject").Call(item.DC, w.font("primary", 10, 600))
+	text := buttonLabels[buttonEncrypt]
+	user.NewProc("DrawTextW").Call(item.DC, ptr(wide(text)), ^uintptr(0), ptr(&item.Rect), 0x1|0x4|0x20)
+	gdi.NewProc("SelectObject").Call(item.DC, old)
+	if item.ItemState&0x10 != 0 { // focused
+		focus := item.Rect
+		inset := w.s(3)
+		focus.Left, focus.Top, focus.Right, focus.Bottom = focus.Left+inset, focus.Top+inset, focus.Right-inset, focus.Bottom-inset
+		user.NewProc("DrawFocusRect").Call(item.DC, ptr(&focus))
+	}
+}
+
+func (w *winWindow) setText(control uintptr, text string) {
+	if w.texts[control] == text {
+		return
+	}
+	w.texts[control] = text
+	user.NewProc("SetWindowTextW").Call(control, ptr(wide(text)))
+}
+
+func (w *winWindow) render(v view) {
+	w.setText(w.keyName, v.keyName)
+	w.setText(w.keyDetail, v.keyDetail)
+	w.setText(w.filesName, v.filesTitle)
+	w.setText(w.filesDetail, v.filesBody)
+	nameColour := func(ready bool) uint32 {
+		if ready {
+			return colourText
+		}
+		return colourMuted
+	}
+	w.painted[w.keyName] = paint{w.brush(colourCard), nameColour(v.keyReady)}
+	w.painted[w.filesName] = paint{w.brush(colourCard), nameColour(v.filesReady)}
+	statusColour := colourText
+	switch v.tone {
+	case toneError:
+		statusColour = colourBad
+	case toneSuccess:
+		statusColour = colourGood
+	}
+	w.painted[w.status] = paint{0, statusColour}
+	if v.tone != w.tone {
+		w.tone = v.tone
+		user.NewProc("InvalidateRect").Call(w.handle, ptr(&w.banner), 1)
+		user.NewProc("InvalidateRect").Call(w.controls[buttonCancel], 0, 1)
+	}
+	delete(w.texts, w.status) // always repaint, the colour may have changed
+	w.setText(w.status, v.status)
+	for _, c := range []uintptr{w.keyName, w.filesName, w.status} {
+		user.NewProc("InvalidateRect").Call(c, 0, 1)
+	}
+	for i, control := range w.controls {
+		var on uintptr
+		if v.enabled[i] {
+			on = 1
+		}
+		user.NewProc("EnableWindow").Call(control, on)
+	}
+	show := uintptr(0)
+	if v.progress >= 0 {
+		show = 5
+		send(w.progress, 0x0402, uintptr(v.progress), 0) // PBM_SETPOS
+	}
+	user.NewProc("ShowWindow").Call(w.controls[buttonCancel], show)
+	user.NewProc("ShowWindow").Call(w.progress, show)
+}
+
+func (w *winWindow) fileDialog(title, dir, name string, save, multiple bool) []string {
+	buffer := make([]uint16, 65536)
 	initial, _ := syscall.UTF16FromString(name)
 	copy(buffer, initial)
 	options := openFileName{
 		Owner: w.handle, File: &buffer[0], MaxFile: uint32(len(buffer)),
 		Title: wide(title), Flags: 0x80000 | 0x800 | 0x8,
+	}
+	if dir != "" {
+		options.InitialDir = wide(dir)
 	}
 	options.Size = uint32(unsafe.Sizeof(options))
 	proc := "GetOpenFileNameW"
@@ -152,33 +516,153 @@ func (w *winWindow) choose(title, name string, save bool) string {
 		proc = "GetSaveFileNameW"
 	} else {
 		options.Flags |= 0x1000
+		if multiple {
+			options.Flags |= 0x200
+		}
 	}
-	if ok, _, _ := dialogs.NewProc(proc).Call(uintptr(unsafe.Pointer(&options))); ok == 0 {
+	if ok, _, _ := dialogs.NewProc(proc).Call(ptr(&options)); ok == 0 {
+		return nil
+	}
+	// With several files the buffer holds the folder, then each name, each
+	// ending in NUL, then an extra NUL.
+	var parts []string
+	for start, i := 0, 0; i < len(buffer); i++ {
+		if buffer[i] == 0 {
+			if i == start {
+				break
+			}
+			parts = append(parts, syscall.UTF16ToString(buffer[start:i]))
+			start = i + 1
+		}
+	}
+	if len(parts) <= 1 {
+		return parts
+	}
+	paths := make([]string, 0, len(parts)-1)
+	for _, file := range parts[1:] {
+		paths = append(paths, filepath.Join(parts[0], file))
+	}
+	return paths
+}
+
+func (w *winWindow) pickKey(title string) string {
+	if paths := w.fileDialog(title, "", "", false, false); len(paths) == 1 {
+		return paths[0]
+	}
+	return ""
+}
+
+func (w *winWindow) pickFiles(title string) []string { return w.fileDialog(title, "", "", false, true) }
+
+func (w *winWindow) save(title, dir, name string) string {
+	if paths := w.fileDialog(title, dir, name, true, false); len(paths) == 1 {
+		return paths[0]
+	}
+	return ""
+}
+
+type guid struct {
+	A    uint32
+	B, C uint16
+	D    [8]byte
+}
+
+var (
+	clsidFileOpenDialog = guid{0xDC1C5A9C, 0xE88A, 0x4DDE, [8]byte{0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7}}
+	iidFileOpenDialog   = guid{0xD57C7288, 0xD4AD, 0x4768, [8]byte{0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60}}
+	iidShellItem        = guid{0x43826D1E, 0xE718, 0x42EE, [8]byte{0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE}}
+)
+
+// com calls method index of a COM object.
+func com(object uintptr, index int, args ...uintptr) uintptr {
+	// A COM object starts with a pointer to its table of methods.
+	instance := at[struct{ methods *[32]uintptr }](&object)
+	result, _, _ := syscall.SyscallN(instance.methods[index], append([]uintptr{object}, args...)...)
+	return result
+}
+
+// pickFolder uses the modern Explorer folder picker.
+func (w *winWindow) pickFolder(title, start string) string {
+	var dialog uintptr
+	if hr, _, _ := ole.NewProc("CoCreateInstance").Call(ptr(&clsidFileOpenDialog), 0, 1, ptr(&iidFileOpenDialog), ptr(&dialog)); hr != 0 || dialog == 0 {
 		return ""
 	}
-	return syscall.UTF16ToString(buffer)
-}
-
-func (w *winWindow) pick(title string) string       { return w.choose(title, "", false) }
-func (w *winWindow) save(title, name string) string { return w.choose(title, name, true) }
-func (w *winWindow) status(text string) {
-	user.NewProc("SetWindowTextW").Call(w.label, uintptr(unsafe.Pointer(wide(text))))
-}
-func (w *winWindow) enableControls(enabled bool) {
-	for index, control := range w.controls {
-		var value uintptr
-		if enabled != (index == cancelButton) {
-			value = 1
+	defer com(dialog, 2) // Release
+	var options uint32
+	com(dialog, 10, ptr(&options))              // GetOptions
+	com(dialog, 9, uintptr(options|0x20|0x40))  // SetOptions: pick folders, file system only
+	com(dialog, 17, ptr(wide(title)))           // SetTitle
+	com(dialog, 18, ptr(wide("Select folder"))) // SetOkButtonLabel
+	if start != "" {
+		var folder uintptr
+		if hr, _, _ := shell.NewProc("SHCreateItemFromParsingName").Call(ptr(wide(start)), 0, ptr(&iidShellItem), ptr(&folder)); hr == 0 && folder != 0 {
+			com(dialog, 12, folder) // SetFolder
+			com(folder, 2)
 		}
-		user.NewProc("EnableWindow").Call(control, value)
 	}
+	if com(dialog, 3, w.handle) != 0 { // Show; non-zero means cancelled or failed
+		return ""
+	}
+	var item uintptr
+	if com(dialog, 20, ptr(&item)) != 0 || item == 0 { // GetResult
+		return ""
+	}
+	defer com(item, 2)
+	var name *uint16
+	if com(item, 5, 0x80058000, ptr(&name)) != 0 || name == nil { // GetDisplayName(SIGDN_FILESYSPATH)
+		return ""
+	}
+	defer ole.NewProc("CoTaskMemFree").Call(ptr(name))
+	length := 0
+	for p := unsafe.Pointer(name); *(*uint16)(p) != 0; p = unsafe.Add(p, 2) {
+		length++
+	}
+	return syscall.UTF16ToString(unsafe.Slice(name, length))
 }
 
-func (w *winWindow) secret(title string) ([]byte, error) {
-	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
+// promptLayout describes one passphrase dialog.
+type promptLayout struct {
+	title, heading, message string
+	warn                    bool
+	fields                  []string
+	rules                   bool
+	accept                  string
+}
+
+func (w *winWindow) unlock(keyName string, retry bool) ([]byte, error) {
+	return w.prompt(promptLayout{
+		title: "Unlock key", heading: "Unlock your key", message: unlockMessage(keyName, retry), warn: retry,
+		fields: []string{"Passphrase"}, accept: "Unlock",
+	})
+}
+
+func (w *winWindow) create() ([]byte, error) {
+	return w.prompt(promptLayout{
+		title: "Create a passphrase", heading: "Protect your new key", message: createIntro,
+		fields: []string{"Passphrase", "Type it again to confirm"}, rules: true, accept: "Create key",
+	})
+}
+
+func readEdit(edit uintptr) []byte {
+	length, _, _ := user.NewProc("GetWindowTextLengthW").Call(edit)
+	if length == 0 || length > 1024 {
+		return nil
+	}
+	value := make([]uint16, length+1)
+	defer clear(value)
+	user.NewProc("GetWindowTextW").Call(edit, ptr(&value[0]), length+1)
+	runes := utf16.Decode(value[:length])
+	defer clear(runes)
+	out := make([]byte, 0, len(runes)*3)
+	for _, r := range runes {
+		out = utf8.AppendRune(out, r)
+	}
+	return out
+}
+
+func (w *winWindow) prompt(layout promptLayout) ([]byte, error) {
 	className := wide("EncryptionAssistantPassphrase")
 	var accepted, finished bool
-	var edit uintptr
 	var secret []byte
 	defWindow := user.NewProc("DefWindowProcW")
 	destroy := user.NewProc("DestroyWindow")
@@ -191,29 +675,181 @@ func (w *winWindow) secret(title string) ([]byte, error) {
 			return result
 		})
 	}
+	class := winClass{Proc: w.promptProc, Instance: w.instance, Background: w.brush(colourCard), ClassName: className}
+	class.Size = uint32(unsafe.Sizeof(class))
+	if atom, _, err := user.NewProc("RegisterClassExW").Call(ptr(&class)); atom == 0 {
+		return nil, fmt.Errorf("could not open the passphrase window: %w", err)
+	}
+	defer user.NewProc("UnregisterClassW").Call(ptr(className), w.instance)
+
+	// Lay the dialog out top to bottom, in 96-dpi units.
+	const width = 440
+	y := int32(20)
+	type placed struct {
+		class, text string
+		style       uintptr
+		x, y, w, h  int32
+		id          uintptr
+		font        string
+	}
+	var items []placed
+	items = append(items, placed{"STATIC", layout.heading, ssNoPrefix, 22, y, width - 44, 24, 0, "name"})
+	y += 30
+	items = append(items, placed{"STATIC", layout.message, ssNoPrefix, 22, y, width - 44, 50, 0, "body"})
+	messageIndex := len(items) - 1
+	y += 56
+	var editIndexes []int
+	for i, field := range layout.fields {
+		items = append(items, placed{"STATIC", field, ssNoPrefix, 22, y, width - 44, 18, 0, "body"})
+		items = append(items, placed{"EDIT", "", wsTabStop | 0x20 | 0x80, 22, y + 20, width - 44, 28, uintptr(10 + i), "body"})
+		editIndexes = append(editIndexes, len(items)-1)
+		y += 58
+	}
+	var ruleIndexes []int
+	if layout.rules {
+		items = append(items, placed{"STATIC", "Your passphrase needs:", ssNoPrefix, 22, y, width - 44, 18, 0, "bold"})
+		y += 22
+		rules, _ := passphraseStatus(nil, nil)
+		for range rules {
+			items = append(items, placed{"STATIC", "", ssNoPrefix, 30, y, width - 52, 20, 0, "body"})
+			ruleIndexes = append(ruleIndexes, len(items)-1)
+			y += 21
+		}
+		y += 6
+	}
+	items = append(items, placed{"BUTTON", "Show passphrase", wsTabStop | bsCheckbox, 22, y, 200, 22, 30, "body"})
+	y += 38
+	items = append(items, placed{"BUTTON", "Cancel", wsTabStop, width - 22 - 96 - 8 - 110, y, 96, 32, 2, "body"})
+	items = append(items, placed{"BUTTON", layout.accept, wsTabStop | bsDefault, width - 22 - 110, y, 110, 32, 1, "body"})
+	height := y + 32 + 20
+
+	style := uintptr(0x80C80000) // popup, caption, system menu
+	frame := winRect{Right: w.s(width), Bottom: w.s(height)}
+	user.NewProc("AdjustWindowRectEx").Call(ptr(&frame), style, 0, 0x1)
+	var owner winRect
+	user.NewProc("GetWindowRect").Call(w.handle, ptr(&owner))
+	fw, fh := frame.Right-frame.Left, frame.Bottom-frame.Top
+	x0, y0 := owner.Left+(owner.Right-owner.Left-fw)/2, owner.Top+(owner.Bottom-owner.Top-fh)/3
+	create := user.NewProc("CreateWindowExW")
+	dialog, _, err := create.Call(0x1, ptr(className), ptr(wide(layout.title)), style,
+		uintptr(x0), uintptr(y0), uintptr(fw), uintptr(fh), w.handle, 0, w.instance, 0)
+	if dialog == 0 {
+		return nil, fmt.Errorf("could not open the passphrase window: %w", err)
+	}
+	defer func() {
+		if !finished {
+			destroy.Call(dialog)
+		}
+	}()
+	fonts := map[string]uintptr{"name": w.font("name", 11, 600), "body": w.font("body", 9, 400), "bold": w.font("bold", 9, 600)}
+	handles := make([]uintptr, len(items))
+	for i, it := range items {
+		p := paint{w.brush(colourCard), colourText}
+		if i == messageIndex {
+			p.colour = colourMuted
+			if layout.warn {
+				p.colour = colourBad
+			}
+		}
+		exStyle := uintptr(0)
+		if it.class == "EDIT" {
+			exStyle = 0x200
+		}
+		handles[i], _, _ = create.Call(exStyle, ptr(wide(it.class)), ptr(wide(it.text)), wsChild|wsVisible|it.style,
+			uintptr(w.s(it.x)), uintptr(w.s(it.y)), uintptr(w.s(it.w)), uintptr(w.s(it.h)), dialog, it.id, w.instance, 0)
+		send(handles[i], wmSetFont, fonts[it.font], 1)
+		w.painted[handles[i]] = p
+	}
+	defer func() {
+		for _, h := range handles {
+			delete(w.painted, h)
+		}
+	}()
+	edits := make([]uintptr, len(editIndexes))
+	for i, index := range editIndexes {
+		edits[i] = handles[index]
+		send(edits[i], 0x00C5, 1024, 0) // EM_LIMITTEXT
+	}
+	ok := handles[len(handles)-1]
+	ruleMet := make([]bool, len(ruleIndexes))
+	valid := false
+	update := func() {
+		values := make([][]byte, len(edits))
+		for i, e := range edits {
+			values[i] = readEdit(e)
+		}
+		defer func() {
+			for _, v := range values {
+				clear(v)
+			}
+		}()
+		if layout.rules {
+			rules, good := passphraseStatus(values[0], values[1])
+			valid = good
+			for i, rule := range rules {
+				mark := "○  "
+				if rule.Met {
+					mark = "√  "
+				}
+				ruleMet[i] = rule.Met
+				colour := colourMuted
+				if rule.Met {
+					colour = colourGood
+				}
+				h := handles[ruleIndexes[i]]
+				w.painted[h] = paint{w.brush(colourCard), colour}
+				user.NewProc("SetWindowTextW").Call(h, ptr(wide(mark+rule.Label)))
+				user.NewProc("InvalidateRect").Call(h, 0, 1)
+			}
+		} else {
+			valid = len(values[0]) > 0
+		}
+		var on uintptr
+		if valid {
+			on = 1
+		}
+		user.NewProc("EnableWindow").Call(ok, on)
+	}
 	w.promptHandler = func(handle uintptr, msg uint32, wp, lp uintptr) uintptr {
 		switch msg {
-		case 0x0111: // WM_COMMAND
-			switch wp & 0xffff {
-			case 1:
-				getLength := user.NewProc("GetWindowTextLengthW")
-				length, _, _ := getLength.Call(edit)
-				if length > 1024 {
+		case wmCommand:
+			switch {
+			case wp>>16 == 0x0300: // EN_CHANGE
+				update()
+				return 0
+			case wp&0xffff == 30: // Show passphrase
+				checked := send(lp, 0x00F0, 0, 0) == 1 // BM_GETCHECK
+				char := uintptr(0x25CF)
+				if checked {
+					char = 0
+				}
+				for _, e := range edits {
+					send(e, 0x00CC, char, 0) // EM_SETPASSWORDCHAR
+					user.NewProc("InvalidateRect").Call(e, 0, 1)
+				}
+				return 0
+			case wp&0xffff == 1:
+				if !valid {
 					return 0
 				}
-				value := make([]uint16, length+1)
-				user.NewProc("GetWindowTextW").Call(edit, uintptr(unsafe.Pointer(&value[0])), length+1)
-				secret = []byte(syscall.UTF16ToString(value))
-				clear(value)
-				user.NewProc("SetWindowTextW").Call(edit, uintptr(unsafe.Pointer(wide(""))))
+				secret = readEdit(edits[0])
 				accepted = true
 				destroy.Call(handle)
 				return 0
-			case 2:
+			case wp&0xffff == 2:
 				destroy.Call(handle)
 				return 0
 			}
-		case 0x0002: // WM_DESTROY
+		case wmCtlColorStatic, wmCtlColorBtn:
+			if p, ok := w.painted[lp]; ok {
+				gdi.NewProc("SetTextColor").Call(wp, uintptr(p.colour))
+				gdi.NewProc("SetBkMode").Call(wp, 1)
+				return p.brush
+			}
+		case wmDestroy:
+			for _, e := range edits {
+				user.NewProc("SetWindowTextW").Call(e, ptr(wide("")))
+			}
 			finished = true
 			return 0
 		}
@@ -221,33 +857,7 @@ func (w *winWindow) secret(title string) ([]byte, error) {
 		return result
 	}
 	defer func() { w.promptHandler = nil }()
-	class := winClass{Proc: w.promptProc, Instance: instance, Background: 16, ClassName: className}
-	class.Size = uint32(unsafe.Sizeof(class))
-	if atom, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
-		return nil, fmt.Errorf("注册口令窗口失败: %w", err)
-	}
-	defer user.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(className)), instance)
-	create := user.NewProc("CreateWindowExW")
-	dialog, _, err := create.Call(0x00010000, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(wide(title))),
-		0x00C80000, 0x80000000, 0x80000000, 410, 145, w.handle, 0, instance, 0)
-	if dialog == 0 {
-		return nil, fmt.Errorf("创建口令窗口失败: %w", err)
-	}
-	defer func() {
-		if !finished {
-			destroy.Call(dialog)
-		}
-	}()
-	edit, _, err = create.Call(0x200, uintptr(unsafe.Pointer(wide("EDIT"))), 0,
-		0x500100A0, 18, 14, 357, 26, dialog, 10, instance, 0)
-	if edit == 0 {
-		return nil, fmt.Errorf("无法创建口令输入框: %w", err)
-	}
-	user.NewProc("SendMessageW").Call(edit, 0x00C5, 1024, 0)
-	for i, label := range []string{"确定", "取消"} {
-		create.Call(0, uintptr(unsafe.Pointer(wide("BUTTON"))), uintptr(unsafe.Pointer(wide(label))),
-			0x50010000|uintptr(1-i), uintptr(182+i*99), 56, 94, 29, dialog, uintptr(i+1), instance, 0)
-	}
+	update()
 	enable := user.NewProc("EnableWindow")
 	enable.Call(w.handle, 0)
 	defer func() {
@@ -255,24 +865,24 @@ func (w *winWindow) secret(title string) ([]byte, error) {
 		user.NewProc("SetActiveWindow").Call(w.handle)
 	}()
 	user.NewProc("ShowWindow").Call(dialog, 5)
-	user.NewProc("SetFocus").Call(edit)
+	user.NewProc("SetFocus").Call(edits[0])
 	getMessage := user.NewProc("GetMessageW")
 	dialogMessage := user.NewProc("IsDialogMessageW")
 	translate := user.NewProc("TranslateMessage")
 	dispatch := user.NewProc("DispatchMessageW")
 	var message winMessage
 	for !finished {
-		result, _, err := getMessage.Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0)
+		result, _, err := getMessage.Call(ptr(&message), 0, 0, 0)
 		switch int32(result) {
 		case 0:
 			user.NewProc("PostQuitMessage").Call(message.WParam)
 			return nil, context.Canceled
 		case -1:
-			return nil, fmt.Errorf("口令消息循环失败: %w", err)
+			return nil, fmt.Errorf("the passphrase window stopped responding: %w", err)
 		}
-		if handled, _, _ := dialogMessage.Call(dialog, uintptr(unsafe.Pointer(&message))); handled == 0 {
-			translate.Call(uintptr(unsafe.Pointer(&message)))
-			dispatch.Call(uintptr(unsafe.Pointer(&message)))
+		if handled, _, _ := dialogMessage.Call(dialog, ptr(&message)); handled == 0 {
+			translate.Call(ptr(&message))
+			dispatch.Call(ptr(&message))
 		}
 	}
 	if !accepted {
@@ -285,7 +895,7 @@ func droppedWindows(drop uintptr) []string {
 	defer shell.NewProc("DragFinish").Call(drop)
 	query := shell.NewProc("DragQueryFileW")
 	count, _, _ := query.Call(drop, 0xffffffff, 0, 0)
-	if count < 1 || count > 32 {
+	if count < 1 || count > maxItems {
 		return nil
 	}
 	paths := make([]string, 0, count)
@@ -295,7 +905,7 @@ func droppedWindows(drop uintptr) []string {
 			return nil
 		}
 		value := make([]uint16, size+1)
-		read, _, _ := query.Call(drop, index, uintptr(unsafe.Pointer(&value[0])), size+1)
+		read, _, _ := query.Call(drop, index, ptr(&value[0]), size+1)
 		if read != size {
 			return nil
 		}

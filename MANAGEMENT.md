@@ -1,41 +1,41 @@
-# 管理策略与可信更新
+# Administrator policy and trusted updates
 
-## 管理策略
+## Administrator policy
 
-部署位置：
+Policy file locations:
 
-| 平台 | 策略文件 |
+| Platform | Policy file |
 |---|---|
 | Linux | `/etc/encryption-assistant/policy.json` |
 | macOS | `/Library/Application Support/Encryption Assistant/policy.json` |
 | Windows | `%ProgramData%\Encryption Assistant\policy.json` |
 
-Linux 和 macOS 目录及文件应由 root 管理，不向组或其他用户开放写入。Windows 目录及文件由 SYSTEM 或 Administrators 持有，写入权限仅授予这两个主体。未配置时不启用强制策略。
+On Linux and macOS the folder and file must be owned by root, with no write access for the group or other users. On Windows they must be owned by SYSTEM or Administrators, and only those two may have write access. Without a policy file, nothing is enforced.
 
 ```json
 {
   "require_protected_keys": true,
   "require_padded_envelope": true,
-  "required_sharing_recipient": "",
   "disable_updates": false
 }
 ```
 
-- `require_protected_keys` 要求 EAF 密钥文件启用口令保护。仍可用 `keyprotect` 封装旧密钥。
-- `require_padded_envelope` 将新建个人加密文件切换为带填充的 EAF 封装。
-- `required_sharing_recipient` 接受组织的 age X25519 公钥，并加入每次共享的收件人列表。托管仅覆盖共享命令产生的文件。
-- `disable_updates` 关闭更新命令。
+- `require_protected_keys` requires EAF key files to be passphrase-protected. Older raw keys can still be wrapped with `keyprotect`.
+- `require_padded_envelope` makes new encrypted files use the padded EAF envelope.
+- `disable_updates` turns off the `update` command.
 
-这些控制应用于本客户端。操作系统的应用执行策略仍需单独管理。
+`required_sharing_recipient` from v0.2.x policy files is still accepted so existing deployments keep working, but it has no effect: recipient sharing was removed in v0.3.0.
 
-## 更新签名
+These controls apply to this app only. Application execution policies on the operating system must be managed separately.
+
+## Update signing
 
 ```sh
 go run ./cmd/update-sign -key /secure/update.seed -public update.pub
 go run ./cmd/update-sign -key /secure/update.seed -dist dist
 ```
 
-通过可信渠道分发 `update.pub`，并将公钥加入仓库 `release/update.pub`。GitHub Release 工作流从仓库 Secret `UPDATE_SIGNING_SEED` 读取种子的十六进制内容。私钥不得与发行包一同分发。
+Distribute `update.pub` through a trusted channel and commit it to the repository as `release/update.pub`. The GitHub release workflow reads the hex-encoded seed from the repository secret `UPDATE_SIGNING_SEED`. Never ship the private key with a release.
 
 ```sh
 encryption-assistant update -trust-key update.pub
@@ -43,4 +43,4 @@ encryption-assistant update -trust-key update.pub -stage-dir updates -interval 6
 encryption-assistant update -trust-key update.pub -install-dir apps -interval 6h
 ```
 
-受信任的清单需通过 Ed25519 验证、未过期且版本高于运行版本。下载按签名中的平台、文件名、长度和 SHA-256 校验。第二条命令周期性检查并自动暂存新版 ZIP。第三条命令验签后将应用安装到新的版本目录。程序在暂存或安装完成后退出，保留运行中的旧版本，不自动启动新程序。
+A trusted manifest must pass Ed25519 verification, must not have expired, and must name a newer version than the one running. Downloads are checked against the signed platform, file name, length and SHA-256. The second command checks periodically and stages new ZIP files automatically. The third command installs the verified app into a new version folder. The command exits once staging or installation finishes; the running version is kept, and the new one is not started automatically.
