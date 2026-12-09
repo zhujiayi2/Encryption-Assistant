@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- Fixed Windows: unlocking or creating a key could fail with "Could not open the passphrase window: The parameter is incorrect." The redesigned Windows window passed memory to Windows in a way that let Go move it during the call. Every Windows call now passes memory the safe way, and a test checks this on every build. The same fault could also have disturbed file dialogs and the message loop.
+- The release workflow now creates the version tag itself when it does not exist yet, and stops with a clear message if a release with that version already exists, instead of leaving the new packages in an unpublished draft.
+
 ## 0.3.0
 
 - Redesigned desktop app: three clearly numbered steps (key, files, encrypt or decrypt), a status banner that tells you what to do next, a progress bar, and buttons that are only enabled when they can be used.
