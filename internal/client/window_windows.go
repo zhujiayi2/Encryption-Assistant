@@ -144,6 +144,7 @@ type winWindow struct {
 	texts                                      map[uintptr]string
 
 	promptProc    uintptr
+	promptClass   bool
 	promptHandler func(uintptr, uint32, uintptr, uintptr) uintptr
 }
 
@@ -237,6 +238,35 @@ func systemDPI() int32 {
 }
 
 func runWindow(app *workflow) error {
+	w, err := openWindow(app)
+	if err != nil {
+		return err
+	}
+	handle := w.handle
+	user.NewProc("ShowWindow").Call(handle, 5)
+	user.NewProc("UpdateWindow").Call(handle)
+	var message winMessage
+	getMessage := user.NewProc("GetMessageW")
+	dialogMessage := user.NewProc("IsDialogMessageW")
+	translate := user.NewProc("TranslateMessage")
+	dispatch := user.NewProc("DispatchMessageW")
+	for {
+		result, _, err := getMessage.Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0)
+		switch int32(result) {
+		case 0:
+			return nil
+		case -1:
+			return fmt.Errorf("the window stopped responding: %w", err)
+		}
+		if handled, _, _ := dialogMessage.Call(handle, uintptr(unsafe.Pointer(&message))); handled == 0 {
+			translate.Call(uintptr(unsafe.Pointer(&message)))
+			dispatch.Call(uintptr(unsafe.Pointer(&message)))
+		}
+	}
+}
+
+// openWindow creates the main window, hidden, on the calling thread.
+func openWindow(app *workflow) (*winWindow, error) {
 	dpi := systemDPI()
 	enableVisualStyles()
 	ole.NewProc("CoInitializeEx").Call(0, 0x2)
@@ -301,7 +331,7 @@ func runWindow(app *workflow) error {
 		Background: w.brush(colourBackground), ClassName: wide("EncryptionAssistantWindow")}
 	class.Size = uint32(unsafe.Sizeof(class))
 	if atom, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
-		return fmt.Errorf("could not register the window: %w", err)
+		return nil, fmt.Errorf("could not register the window: %w", err)
 	}
 	const style = 0x00CA0000 // caption, system menu, minimise box
 	width, height := w.s(600), w.s(628)
@@ -311,7 +341,7 @@ func runWindow(app *workflow) error {
 	handle, _, err := create.Call(0x10, uintptr(unsafe.Pointer(class.ClassName)), uintptr(unsafe.Pointer(wide(appTitle))), style,
 		0x80000000, 0x80000000, uintptr(frame.Right-frame.Left), uintptr(frame.Bottom-frame.Top), 0, 0, instance, 0)
 	if handle == 0 {
-		return fmt.Errorf("could not create the window: %w", err)
+		return nil, fmt.Errorf("could not create the window: %w", err)
 	}
 	w.handle = handle
 	app.window = w
@@ -319,26 +349,7 @@ func runWindow(app *workflow) error {
 	w.layout()
 	app.refresh()
 	user.NewProc("SetTimer").Call(handle, 1, 70, 0)
-	user.NewProc("ShowWindow").Call(handle, 5)
-	user.NewProc("UpdateWindow").Call(handle)
-	var message winMessage
-	getMessage := user.NewProc("GetMessageW")
-	dialogMessage := user.NewProc("IsDialogMessageW")
-	translate := user.NewProc("TranslateMessage")
-	dispatch := user.NewProc("DispatchMessageW")
-	for {
-		result, _, err := getMessage.Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0)
-		switch int32(result) {
-		case 0:
-			return nil
-		case -1:
-			return fmt.Errorf("the window stopped responding: %w", err)
-		}
-		if handled, _, _ := dialogMessage.Call(handle, uintptr(unsafe.Pointer(&message))); handled == 0 {
-			translate.Call(uintptr(unsafe.Pointer(&message)))
-			dispatch.Call(uintptr(unsafe.Pointer(&message)))
-		}
-	}
+	return w, nil
 }
 
 func (w *winWindow) control(parent uintptr, class, text string, style uintptr, x, y, width, height int32, id uintptr, font uintptr, p paint) uintptr {
@@ -682,12 +693,17 @@ func (w *winWindow) prompt(layout promptLayout) ([]byte, error) {
 			return result
 		})
 	}
-	class := winClass{Proc: w.promptProc, Instance: w.instance, Background: w.brush(colourCard), ClassName: className}
-	class.Size = uint32(unsafe.Sizeof(class))
-	if atom, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
-		return nil, fmt.Errorf("could not open the passphrase window: %w", err)
+	if !w.promptClass {
+		// The class is registered once and kept. Unregistering it would make
+		// Windows delete its background brush, so it gets a brush of its own.
+		background, _, _ := gdi.NewProc("CreateSolidBrush").Call(uintptr(colourCard))
+		class := winClass{Proc: w.promptProc, Instance: w.instance, Background: background, ClassName: className}
+		class.Size = uint32(unsafe.Sizeof(class))
+		if atom, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
+			return nil, fmt.Errorf("could not open the passphrase window: %w", err)
+		}
+		w.promptClass = true
 	}
-	defer user.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(className)), w.instance)
 
 	// Lay the dialog out top to bottom, in 96-dpi units.
 	const width = 440

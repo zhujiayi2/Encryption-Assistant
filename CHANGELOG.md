@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2
+
+- Fixed Windows: the passphrase window opened once, then failed every later time with "Could not open the passphrase window: The parameter is incorrect." This meant Encrypt and Decrypt failed after you created a key, and after a first unlock. Closing the window made Windows delete a colour brush the app still needed. The window is now set up once and keeps its own brush.
+- New tests open the real passphrase windows on Windows (x86-64 and ARM64) and macOS (Intel and Apple Silicon) on every build. They cancel, unlock, retry and create a key, several times in a row.
+
 ## 0.3.1
 
 - Fixed Windows: unlocking or creating a key could fail with "Could not open the passphrase window: The parameter is incorrect." The redesigned Windows window passed memory to Windows in a way that let Go move it during the call. Every Windows call now passes memory the safe way, and a test checks this on every build. The same fault could also have disturbed file dialogs and the message loop.
