@@ -3,6 +3,7 @@ package container
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"testing"
@@ -66,5 +67,20 @@ func TestPaddedEnvelope(t *testing.T) {
 	}
 	if err := EncryptPaddedEnvelope(io.Discard, bytes.NewBufferString("longer"), 0, key); err == nil {
 		t.Fatal("accepted trailing source bytes")
+	}
+}
+
+func TestEnvelopeKnownAnswer(t *testing.T) {
+	encoded, err := hex.DecodeString("454146454e56330a01010100000102030405060708090a0b0c0d0e0fa1c4a8841e2a41fc90ef80220f23679d8d6dea68a94b435149ccd661a6e7e57a133062d3d0962dfef8e2472f7eda918b59da002cc04054161a5747919c06d0207b5df779a3209bcbae44779cdd0defde454146454e43320a101112131415161718191a1b1c1d1e1f20000000000000008f24d8a7bc86d7dae52b7734dcce448b4773bea1c566f887186130808bb4e88514a595ac25fa601deb3f15cb6682062a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var key Key
+	for i := range key {
+		key[i] = byte(i)
+	}
+	var restored bytes.Buffer
+	if err := Decrypt(&restored, bytes.NewReader(encoded), key); err != nil || restored.String() != "independent envelope test vector" {
+		t.Fatalf("envelope known answer: %v", err)
 	}
 }

@@ -52,3 +52,14 @@ are provisional.
   with PADME: for integer input length `L` (including the eight-byte length),
   let `E = floor(log2 L)`, `S = floor(log2 E)+1`, then round up to a multiple of
   `2^max(0, E-S)`. The decoder requires zero padding and the canonical bucket.
+
+### Envelope known-answer vector
+
+Generated independently using Python cryptography HKDF and AESGCM plus Python HMAC. Values are hexadecimal.
+
+- Recovery key `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f`
+- Data key `202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f`
+- Envelope salt `000102030405060708090a0b0c0d0e0f`
+- Inner salt `101112131415161718191a1b1c1d1e1f`
+- Plaintext `696e646570656e64656e7420656e76656c6f7065207465737420766563746f72`
+- Complete archive `454146454e56330a01010100000102030405060708090a0b0c0d0e0fa1c4a8841e2a41fc90ef80220f23679d8d6dea68a94b435149ccd661a6e7e57a133062d3d0962dfef8e2472f7eda918b59da002cc04054161a5747919c06d0207b5df779a3209bcbae44779cdd0defde454146454e43320a101112131415161718191a1b1c1d1e1f20000000000000008f24d8a7bc86d7dae52b7734dcce448b4773bea1c566f887186130808bb4e88514a595ac25fa601deb3f15cb6682062a`

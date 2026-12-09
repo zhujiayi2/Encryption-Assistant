@@ -163,7 +163,7 @@ for target, arch in (
 
 sources = redistribution + [Path(name) for name in (
     ".gitignore", "go.mod", "go.sum", "main.go", "main_test.go",
-    "VERSION", "CHANGELOG.md", "FORMAT-VECTORS.md", "AUDIT-REMEDIATION.md", "packaging/encryption-assistant.desktop", ".github/workflows/ci.yml", ".github/workflows/release.yml", "scripts/package.sh",
+    "VERSION", "CHANGELOG.md", "FORMAT-VECTORS.md", "AUDIT-REMEDIATION.md", "packaging/encryption-assistant.desktop", ".github/workflows/ci.yml", ".github/workflows/release.yml", "scripts/package.sh", "scripts/test-removable-filesystems.sh",
 )]
 sources.extend(sorted(Path("internal").rglob("*.go")))
 with new_archive("source") as archive:
