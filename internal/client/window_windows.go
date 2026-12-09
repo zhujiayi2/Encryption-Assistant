@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -265,6 +266,23 @@ func runWindow(app *workflow) error {
 	}
 }
 
+// appIcons loads the program's icon, group 1 in its resources, at the sizes
+// Windows uses for the title bar and the taskbar.
+func appIcons(instance uintptr) (large, small uintptr) {
+	load := user.NewProc("LoadImageW")
+	metric := user.NewProc("GetSystemMetrics")
+	cx, _, _ := metric.Call(11)  // SM_CXICON
+	smx, _, _ := metric.Call(49) // SM_CXSMICON
+	large, _, _ = load.Call(instance, 1, 1, cx, cx, 0)
+	small, _, _ = load.Call(instance, 1, 1, smx, smx, 0)
+	if large == 0 || small == 0 {
+		// Built without the resource, for example in tests.
+		fallback, _, _ := user.NewProc("LoadIconW").Call(0, 32512) // IDI_APPLICATION
+		return fallback, fallback
+	}
+	return large, small
+}
+
 // openWindow creates the main window, hidden, on the calling thread.
 func openWindow(app *workflow) (*winWindow, error) {
 	dpi := systemDPI()
@@ -272,7 +290,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 	ole.NewProc("CoInitializeEx").Call(0, 0x2)
 	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
 	cursor, _, _ := user.NewProc("LoadCursorW").Call(0, 32512)
-	icon, _, _ := user.NewProc("LoadIconW").Call(0, 32518) // IDI_SHIELD
+	icon, smallIcon := appIcons(instance)
 	defWindow := user.NewProc("DefWindowProcW")
 	w := &winWindow{app: app, instance: instance, dpi: dpi, fonts: map[string]uintptr{}, brushes: map[uint32]uintptr{},
 		painted: map[uintptr]paint{}, texts: map[uintptr]string{}}
@@ -327,7 +345,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 		result, _, _ := defWindow.Call(handle, uintptr(msg), wp, lp)
 		return result
 	})
-	class := winClass{Proc: callback, Instance: instance, Cursor: cursor, Icon: icon, SmallIcon: icon,
+	class := winClass{Proc: callback, Instance: instance, Cursor: cursor, Icon: icon, SmallIcon: smallIcon,
 		Background: w.brush(colourBackground), ClassName: wide("EncryptionAssistantWindow")}
 	class.Size = uint32(unsafe.Sizeof(class))
 	if atom, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
@@ -523,6 +541,15 @@ func (w *winWindow) fileDialog(title, dir, name string, save, multiple bool) []s
 	}
 	if dir != "" {
 		options.InitialDir = wide(dir)
+	}
+	if ext := filepath.Ext(name); save && len(ext) > 1 {
+		// Name the file type so that Windows keeps the extension, even when
+		// Explorer hides extensions and the person retypes the name.
+		label := strings.ToUpper(ext[1:]) + " file (*" + ext + ")\x00*" + ext + "\x00All files (*.*)\x00*.*\x00\x00"
+		filter := utf16.Encode([]rune(label))
+		options.Filter = &filter[0]
+		options.FilterIndex = 1
+		options.DefaultExtension = wide(ext[1:])
 	}
 	options.Size = uint32(unsafe.Sizeof(options))
 	proc := "GetOpenFileNameW"

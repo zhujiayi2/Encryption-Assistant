@@ -36,6 +36,8 @@ Keep a backup of your key file somewhere safe, such as a USB drive. Without the 
 
 ## Command line
 
+To use the app, open **Encryption Assistant**. The command-line tool is for scripts and advanced use. On Windows and macOS it is in the `command-line` folder of the ZIP. On Linux the same `encryption-assistant` program does both: run it with no arguments, or with `ui`, to open the app.
+
 ```sh
 encryption-assistant keygen -protect -out archive.key
 encryption-assistant encrypt -key archive.key -in report.zip -out report.zip.eaf

@@ -245,7 +245,7 @@ func (app *workflow) action(button int) {
 		if home, err := os.UserHomeDir(); err == nil {
 			dir = home
 		}
-		if path := app.save("Save your new key", dir, "my-encryption.key"); path != "" {
+		if path := withExtension(app.save("Save your new key", dir, "my-encryption.key"), ".key"); path != "" {
 			app.start([]operation{{args: []string{"keygen", "-protect", "-out", path}, target: path}}, path)
 		}
 	case buttonAddFiles:
@@ -338,6 +338,16 @@ func plan(items []string, decrypt bool) ([]operation, error) {
 	return ops, nil
 }
 
+// withExtension adds ext to a chosen path that has lost it, for example when
+// the person retyped the name in a dialog that hides extensions. Without it
+// the saved file would not open in the right program.
+func withExtension(path, ext string) string {
+	if path == "" || ext == "" || filepath.Ext(path) != "" {
+		return path
+	}
+	return path + ext
+}
+
 func (app *workflow) process(decrypt bool) {
 	if app.key == "" {
 		app.say(toneError, "Please choose or create a key first.")
@@ -357,7 +367,7 @@ func (app *workflow) process(decrypt bool) {
 		verb = "decrypted"
 	}
 	if len(ops) == 1 {
-		dst := app.save("Save the "+verb+" file as", filepath.Dir(ops[0].source), ops[0].target)
+		dst := withExtension(app.save("Save the "+verb+" file as", filepath.Dir(ops[0].source), ops[0].target), filepath.Ext(ops[0].target))
 		if dst == "" {
 			return
 		}

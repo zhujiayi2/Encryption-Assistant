@@ -3,6 +3,6 @@ Type=Application
 Name=Encryption Assistant
 Comment=Encrypt, decrypt and verify local files
 Exec=encryption-assistant ui
-Icon=dialog-password
+Icon=encryption-assistant
 Terminal=false
 Categories=Utility;Security;

@@ -93,6 +93,7 @@ for arch, label in (("amd64", "x86_64"), ("arm64", "arm64")):
         add(archive, temp / f"linux-{arch}", "encryption-assistant", executable=True)
         add_notices(archive)
         add(archive, "packaging/encryption-assistant.desktop", "encryption-assistant.desktop")
+        add(archive, "packaging/icons/encryption-assistant-256.png", "encryption-assistant.png")
 
     if shutil.which("dpkg-deb"):
         tree = temp / f"deb-{arch}"
@@ -114,6 +115,10 @@ for arch, label in (("amd64", "x86_64"), ("arm64", "arm64")):
         shutil.copyfile(temp / f"linux-{arch}", paths["bin"] / "encryption-assistant")
         (paths["bin"] / "encryption-assistant").chmod(0o755)
         shutil.copyfile("packaging/encryption-assistant.desktop", paths["applications"] / "encryption-assistant.desktop")
+        for px in (16, 24, 32, 48, 64, 128, 256, 512):
+            icon_dir = tree / f"usr/share/icons/hicolor/{px}x{px}/apps"
+            icon_dir.mkdir(parents=True)
+            shutil.copyfile(f"packaging/icons/encryption-assistant-{px}.png", icon_dir / "encryption-assistant.png")
         for path in redistribution:
             destination = paths["doc"] / path
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -133,7 +138,7 @@ for arch, label in (("amd64", "x86_64"), ("arm64", "arm64")):
 
     with new_archive(f"windows-{label}") as archive:
         add(archive, temp / f"windows-gui-{arch}.exe", "Encryption Assistant.exe", executable=True)
-        add(archive, temp / f"windows-cli-{arch}.exe", "encryption-assistant.exe", executable=True)
+        add(archive, temp / f"windows-cli-{arch}.exe", "command-line/encryption-assistant.exe", executable=True)
         add_notices(archive)
 
 with new_archive("linux-loongarch64-cli") as archive:
@@ -142,6 +147,7 @@ with new_archive("linux-loongarch64-cli") as archive:
 
 plist = {
     "CFBundleExecutable": "EncryptionAssistant",
+    "CFBundleIconFile": "AppIcon",
     "CFBundleIdentifier": "app.encryption-assistant.desktop",
     "CFBundleName": "Encryption Assistant",
     "CFBundleDisplayName": "Encryption Assistant",
@@ -156,16 +162,19 @@ for target, arch in (
     with new_archive(target) as archive:
         bundle = "Encryption Assistant.app/Contents"
         put(archive, f"{bundle}/Info.plist", plistlib.dumps(plist))
+        add(archive, "packaging/icons/AppIcon.icns", f"{bundle}/Resources/AppIcon.icns")
         binary = temp / f"macos-{arch}"
         add(archive, binary, f"{bundle}/MacOS/EncryptionAssistant", executable=True)
-        add(archive, binary, "encryption-assistant", executable=True)
+        add(archive, binary, "command-line/encryption-assistant", executable=True)
         add_notices(archive)
 
 sources = redistribution + [Path(name) for name in (
     ".gitignore", "go.mod", "go.sum", "main.go", "main_test.go", "update.go",
-    "VERSION", "CHANGELOG.md", "FORMAT-VECTORS.md", "AUDIT-REMEDIATION.md", "packaging/encryption-assistant.desktop", ".github/workflows/ci.yml", ".github/workflows/release.yml", "scripts/package.sh", "scripts/test-removable-filesystems.sh",
+    "VERSION", "CHANGELOG.md", "FORMAT-VECTORS.md", "AUDIT-REMEDIATION.md", "packaging/encryption-assistant.desktop", ".github/workflows/ci.yml",
+    "scripts/make-icons.py", "internal/client/icon.png", "rsrc_windows_amd64.syso", "rsrc_windows_arm64.syso", "main_windows_test.go", ".github/workflows/release.yml", "scripts/package.sh", "scripts/test-removable-filesystems.sh",
 )]
 sources.extend(sorted(Path("internal").rglob("*.go")))
+sources.extend(sorted(Path("packaging/icons").glob("*")))
 sources.extend(sorted(Path("cmd").rglob("*.go")))
 with new_archive("source") as archive:
     for source in sorted(sources):
