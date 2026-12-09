@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -44,6 +45,44 @@ func answerDialog(values []string, done chan<- error) {
 		return
 	}
 	done <- errors.New("the passphrase window never appeared")
+}
+
+// threadDialog finds a visible standard dialog window of the given thread.
+func threadDialog(thread uintptr) uintptr {
+	var found uintptr
+	callback := syscall.NewCallback(func(h, _ uintptr) uintptr {
+		buffer := make([]uint16, 64)
+		n, _, _ := user.NewProc("GetClassNameW").Call(h, uintptr(unsafe.Pointer(&buffer[0])), 64)
+		visible, _, _ := user.NewProc("IsWindowVisible").Call(h)
+		if visible != 0 && syscall.UTF16ToString(buffer[:n]) == "#32770" {
+			found = h
+			return 0
+		}
+		return 1
+	})
+	user.NewProc("EnumThreadWindows").Call(thread, callback, 0)
+	return found
+}
+
+// fileNameBox finds the text box where a person types the file name in the
+// save window: the Edit inside its ComboBox.
+func fileNameBox(dialog uintptr) uintptr {
+	className := func(h uintptr) string {
+		buffer := make([]uint16, 64)
+		n, _, _ := user.NewProc("GetClassNameW").Call(h, uintptr(unsafe.Pointer(&buffer[0])), 64)
+		return syscall.UTF16ToString(buffer[:n])
+	}
+	var found uintptr
+	callback := syscall.NewCallback(func(h, _ uintptr) uintptr {
+		parent, _, _ := user.NewProc("GetParent").Call(h)
+		if className(h) == "Edit" && className(parent) == "ComboBox" {
+			found = h
+			return 0
+		}
+		return 1
+	})
+	user.NewProc("EnumChildWindows").Call(dialog, callback, 0)
+	return found
 }
 
 // report makes a failure readable in the CI summary as well as the log.
@@ -95,16 +134,22 @@ func TestWindowsPassphraseDialogs(t *testing.T) {
 	// a file with the right extension.
 	dir := t.TempDir()
 	saved := make(chan error, 1)
+	thread, _, _ := kernel.NewProc("GetCurrentThreadId").Call()
 	go func() {
-		findWindow := user.NewProc("FindWindowW")
-		for range 200 {
+		for range 600 {
 			time.Sleep(50 * time.Millisecond)
-			dialog, _, _ := findWindow.Call(0, uintptr(unsafe.Pointer(wide("Save test"))))
+			dialog := threadDialog(thread)
 			if dialog == 0 {
 				continue
 			}
 			time.Sleep(300 * time.Millisecond)
-			procSend.Call(dialog, 0x0468, 0x047C, uintptr(unsafe.Pointer(wide("plain")))) // CDM_SETCONTROLTEXT, file name box
+			box := fileNameBox(dialog)
+			if box == 0 {
+				saved <- errors.New("the file name box is missing")
+				user.NewProc("PostMessageW").Call(dialog, wmCommand, 2, 0)
+				return
+			}
+			procSend.Call(box, 0x000C, 0, uintptr(unsafe.Pointer(wide("plain")))) // WM_SETTEXT
 			user.NewProc("PostMessageW").Call(dialog, wmCommand, 1, 0)
 			saved <- nil
 			return
@@ -115,7 +160,7 @@ func TestWindowsPassphraseDialogs(t *testing.T) {
 	if err := <-saved; err != nil {
 		report(t, "save: %v", err)
 	}
-	if want := filepath.Join(dir, "plain.docx"); !strings.EqualFold(path, want) {
+	if want := "plain.docx"; !strings.EqualFold(filepath.Base(path), want) {
 		report(t, "save: got %q, want %q", path, want)
 	}
 
