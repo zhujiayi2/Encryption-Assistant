@@ -20,11 +20,12 @@ import (
 
 func runUpdate(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("update", flag.ContinueOnError)
-	var keyFile, destination, stageDir string
+	var keyFile, destination, stageDir, installDir string
 	var interval time.Duration
 	flags.StringVar(&keyFile, "trust-key", "", "trusted update public key in hexadecimal")
 	flags.StringVar(&destination, "out", "", "verified update ZIP destination")
 	flags.StringVar(&stageDir, "stage-dir", "", "directory where a verified update is automatically staged")
+	flags.StringVar(&installDir, "install-dir", "", "install a verified update side by side in this directory")
 	flags.DurationVar(&interval, "interval", 0, "repeat update checks at this interval, 30m minimum")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -35,19 +36,28 @@ func runUpdate(ctx context.Context, args []string) error {
 	if flags.NArg() != 0 || keyFile == "" {
 		return errors.New("-trust-key is required")
 	}
-	if destination != "" && stageDir != "" {
-		return errors.New("choose -out or -stage-dir")
+	count := 0
+	for _, value := range []string{destination, stageDir, installDir} {
+		if value != "" {
+			count++
+		}
 	}
-	if interval != 0 && (interval < 30*time.Minute || stageDir == "") {
-		return errors.New("-interval requires -stage-dir and at least 30m")
+	if count > 1 {
+		return errors.New("choose one of -out, -stage-dir, or -install-dir")
 	}
-	if stageDir != "" {
-		info, err := os.Stat(stageDir)
+	if interval != 0 && (interval < 30*time.Minute || (stageDir == "" && installDir == "")) {
+		return errors.New("-interval requires -stage-dir or -install-dir and at least 30m")
+	}
+	for _, dir := range []string{stageDir, installDir} {
+		if dir == "" {
+			continue
+		}
+		info, err := os.Stat(dir)
 		if err != nil {
 			return err
 		}
 		if !info.IsDir() {
-			return errors.New("update stage must be a directory")
+			return errors.New("update destination must be a directory")
 		}
 	}
 	file, err := os.Open(keyFile)
@@ -67,7 +77,8 @@ func runUpdate(ctx context.Context, args []string) error {
 		return errors.New("invalid trusted update public key")
 	}
 	for {
-		offer, err := update.Check(ctx, ed25519.PublicKey(key), version, updateTarget(runtime.GOOS, runtime.GOARCH))
+		target := updateTarget(runtime.GOOS, runtime.GOARCH)
+		offer, err := update.Check(ctx, ed25519.PublicKey(key), version, target)
 		if errors.Is(err, update.ErrCurrent) {
 			if interval == 0 {
 				fmt.Println(err)
@@ -84,6 +95,14 @@ func runUpdate(ctx context.Context, args []string) error {
 		}
 		if err != nil {
 			return err
+		}
+		if installDir != "" {
+			installed, err := update.Install(ctx, installDir, target, offer)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Verified update %s installed at %s\n", offer.Version, installed)
+			return nil
 		}
 		if stageDir != "" {
 			destination = filepath.Join(stageDir, offer.Artifact.Name)

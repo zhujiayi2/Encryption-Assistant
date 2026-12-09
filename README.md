@@ -52,7 +52,7 @@ encryption-assistant share-decrypt -identity alice.identity.age -in report.age -
 
 ## 更新
 
-更新命令验证 Ed25519 签名、版本、平台和文件摘要，并支持定时检查及暂存 ZIP。更新通道使用单独分发的受信任公钥。配置见 [管理策略](MANAGEMENT.md)。
+更新命令验证 Ed25519 签名、版本、平台和文件摘要，并支持定时检查、暂存 ZIP 及并行版本安装。更新通道使用单独分发的受信任公钥。配置见 [管理策略](MANAGEMENT.md)。
 
 ## 构建
 

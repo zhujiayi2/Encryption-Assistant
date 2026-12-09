@@ -35,11 +35,12 @@ go run ./cmd/update-sign -key /secure/update.seed -public update.pub
 go run ./cmd/update-sign -key /secure/update.seed -dist dist
 ```
 
-通过可信渠道分发 `update.pub`。GitHub Release 工作流从仓库 Secret `UPDATE_SIGNING_SEED` 读取种子的十六进制内容。私钥不得与发行包一同分发。
+通过可信渠道分发 `update.pub`，并将公钥加入仓库 `release/update.pub`。GitHub Release 工作流从仓库 Secret `UPDATE_SIGNING_SEED` 读取种子的十六进制内容。私钥不得与发行包一同分发。
 
 ```sh
 encryption-assistant update -trust-key update.pub
 encryption-assistant update -trust-key update.pub -stage-dir updates -interval 6h
+encryption-assistant update -trust-key update.pub -install-dir apps -interval 6h
 ```
 
-受信任的清单需通过 Ed25519 验证、未过期且版本高于运行版本。下载按签名中的平台、文件名、长度和 SHA-256 校验。第二条命令周期性检查并自动暂存新版 ZIP。程序在暂存完成后退出。安装或替换应用仍走平台的安装流程。
+受信任的清单需通过 Ed25519 验证、未过期且版本高于运行版本。下载按签名中的平台、文件名、长度和 SHA-256 校验。第二条命令周期性检查并自动暂存新版 ZIP。第三条命令验签后将应用安装到新的版本目录。程序在暂存或安装完成后退出，保留运行中的旧版本，不自动启动新程序。

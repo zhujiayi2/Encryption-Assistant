@@ -49,7 +49,9 @@ jobs:
           trap 'rm -f -- "$key"' EXIT
           printf '%s' "$UPDATE_SIGNING_SEED" > "$key"
           unset UPDATE_SIGNING_SEED
-          go run ./cmd/update-sign -key "$key" -dist dist
+          test -s release/update.pub
+          go run ./cmd/update-sign -key "$key" -expected-public release/update.pub -dist dist
+          cp release/update.pub dist/update.pub
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: dist/*

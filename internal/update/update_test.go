@@ -1,6 +1,7 @@
 package update
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -9,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -49,5 +52,41 @@ func TestUpdateTrustAndContent(t *testing.T) {
 	data[0] ^= 1
 	if _, err := verify(data, signature, public, "0.2.2", "linux-x86_64", now); err == nil {
 		t.Fatal("accepted tampered manifest")
+	}
+}
+
+func TestInstallOnlyKnownEntries(t *testing.T) {
+	root := t.TempDir()
+	var encoded bytes.Buffer
+	writer := zip.NewWriter(&encoded)
+	for name, body := range map[string]string{"encryption-assistant": "binary bytes", "../escape": "untrusted extra"} {
+		entry, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(entry, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(encoded.Bytes()), int64(encoded.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination, err := installVerifiedArchive(t.Context(), root, "linux-x86_64", "0.3.0", archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(destination, "encryption-assistant"))
+	if err != nil || string(data) != "binary bytes" {
+		t.Fatalf("incorrect install: %q %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "escape")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected archive entry extracted: %v", err)
+	}
+	if _, err := installVerifiedArchive(t.Context(), root, "linux-x86_64", "0.3.0", archive); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing version was replaced: %v", err)
 	}
 }

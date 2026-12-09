@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -25,6 +26,7 @@ func main() {
 	private := flags.String("key", "", "update signing key file")
 	public := flags.String("public", "", "write new public key here and generate a signing key")
 	dist := flags.String("dist", "dist", "distribution directory")
+	expected := flags.String("expected-public", "", "verify the signing seed matches this public key")
 	expiration := flags.Duration("expires-in", 180*24*time.Hour, "manifest validity")
 	flags.Parse(os.Args[1:])
 	if *private == "" || flags.NArg() != 0 {
@@ -35,7 +37,7 @@ func main() {
 	if *public != "" {
 		err = generate(*private, *public)
 	} else {
-		err = sign(*private, *dist, *expiration)
+		err = sign(*private, *dist, *expected, *expiration)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -77,7 +79,7 @@ func generate(privatePath, publicPath string) error {
 	return write(publicPath, []byte(hex.EncodeToString(public)))
 }
 
-func sign(path, dist string, validity time.Duration) error {
+func sign(path, dist, expected string, validity time.Duration) error {
 	if validity <= 0 || validity > 365*24*time.Hour {
 		return errors.New("invalid manifest validity")
 	}
@@ -98,6 +100,16 @@ func sign(path, dist string, validity time.Duration) error {
 	}
 	private := ed25519.NewKeyFromSeed(seed)
 	defer clear(private)
+	if expected != "" {
+		text, err := os.ReadFile(expected)
+		if err != nil {
+			return err
+		}
+		public, err := hex.DecodeString(strings.TrimSpace(string(text)))
+		if err != nil || !bytes.Equal(public, private.Public().(ed25519.PublicKey)) {
+			return errors.New("the update signing seed does not match the configured public key")
+		}
+	}
 	version, err := os.ReadFile("VERSION")
 	if err != nil {
 		return err
