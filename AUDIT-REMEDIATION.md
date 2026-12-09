@@ -8,7 +8,7 @@
 | C2 旧格式 | 已决议 | 保留 EAF v2。按用户决定拒绝 EAF v1，有回归测试。 |
 | H1 输出发布 | 已实现，待目标机测试 | Linux 匿名暂存或 no-replace rename，macOS exclusive rename，Windows no-replace MoveFileEx。原生发布不支持时独占创建再复制。Linux 已测原生命名暂存、并发和复制路径。GitHub Actions 的 FAT32/exFAT 挂载测试已通过。网络共享仍待验证。 |
 | H2 明文暂存 | 部分完成 | 先完整认证，再再次逐块认证并比对两遍密文的摘要。Linux 优先使用匿名暂存，其他情况使用隐藏暂存目录。命名暂存可能在强制退出后残留，新增基于标记、超时和非阻塞文件锁的回收。 |
-| H3 可信分发 | 部分完成 | 增加可复现构建、SBOM、校验清单和 amd64/ARM64 Debian 安装包。发布工作流配置 GitHub 构建来源证明，尚未在 GitHub 上运行。Windows 签名、MSI/MSIX，macOS 签名、公证和安装包，以及签名校验清单、RPM 和麒麟商店包仍待完成。发布者证书、Apple Developer ID 和签名密钥需由项目持有人提供并授权使用。 |
+| H3 可信分发 | 部分完成 | 增加可复现构建、SBOM、校验清单和 amd64/ARM64 Debian 安装包。发布工作流配置 GitHub 构建来源证明，尚未在 GitHub 上运行。Windows 签名、MSI/MSIX，macOS 签名、公证和安装包，以及签名校验清单、RPM 和麒麟商店包仍待完成。Apple 签名与公证经确认不作为当前发布条件。Windows 公开受信任的签名尚未配置。正式更新通道要求仓库签名 Secret 和对应公钥，缺少配置时发布工作流应停止。 |
 | H4 平台架构 | 已增加构建，待实机测试 | Linux 和 Windows 新增 ARM64，Linux 新增 LoongArch64 命令行包。LoongArch 原生 GUI 和麒麟 UKUI 测试仍待完成。 |
 | H5 国密 | 经确认不纳入 | 继续使用 AES 套件。 |
 | H6 Windows FFI | 已修复，待实机测试 | Win32 调用直接在参数位置将 Go 指针转换为 uintptr。Windows runner 测试和窗口启动检查已通过，GUI 压力测试仍待运行。 |

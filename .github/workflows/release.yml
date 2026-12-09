@@ -29,6 +29,14 @@ jobs:
           persist-credentials: false
       - name: Verify version
         run: test "$RELEASE_TAG" = "v$(cat VERSION)"
+      - name: Require update signing configuration
+        env:
+          UPDATE_SIGNING_SEED: ${{ secrets.UPDATE_SIGNING_SEED }}
+        run: |
+          if [[ -z "$UPDATE_SIGNING_SEED" ]] || [[ ! -s release/update.pub ]]; then
+            echo "::error::The update signing secret and release/update.pub are required"
+            exit 1
+          fi
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
@@ -37,14 +45,10 @@ jobs:
           go test -race ./...
           bash scripts/package.sh
           (cd dist && sha256sum -c SHA256SUMS)
-      - name: Sign update manifest when configured
+      - name: Sign update manifest
         env:
           UPDATE_SIGNING_SEED: ${{ secrets.UPDATE_SIGNING_SEED }}
         run: |
-          if [[ -z "$UPDATE_SIGNING_SEED" ]]; then
-            echo "Update channel not configured for this release"
-            exit 0
-          fi
           key=$(mktemp)
           trap 'rm -f -- "$key"' EXIT
           printf '%s' "$UPDATE_SIGNING_SEED" > "$key"
