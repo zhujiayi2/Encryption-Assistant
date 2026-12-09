@@ -1,11 +1,14 @@
 # Changelog
 
-## 0.3.2
+## 0.3.3
 
-- Fixed Windows: the passphrase window opened once, then failed every later time with "Could not open the passphrase window: The parameter is incorrect." This meant Encrypt and Decrypt failed after you created a key, and after a first unlock. Closing the window made Windows delete a colour brush the app still needed. The window is now set up once and keeps its own brush.
 - Saving now keeps the file extension. If you retyped the name in the save window, Windows could drop the extension (for example saving `test` instead of `test.docx`), so the file would not open. The save window now shows the file type, and the app adds the extension if it is missing, on every platform.
 - New app icon: a white padlock on a blue tile. It replaces the Windows security shield and the generic Linux icon, and is used for the program, the window, the taskbar or Dock, and the Linux menu entry.
 - Windows and macOS packages now contain only **Encryption Assistant** at the top level. The command-line tool has moved into a `command-line` folder, so the two are no longer confused.
+
+## 0.3.2
+
+- Fixed Windows: the passphrase window opened once, then failed every later time with "Could not open the passphrase window: The parameter is incorrect." This meant Encrypt and Decrypt failed after you created a key, and after a first unlock. Closing the window made Windows delete a colour brush the app still needed. The window is now set up once and keeps its own brush.
 - New tests open the real passphrase windows on Windows (x86-64 and ARM64) and macOS (Intel and Apple Silicon) on every build. They cancel, unlock, retry and create a key, several times in a row.
 
 ## 0.3.1
