@@ -1,3 +1,8 @@
 /dist/
 /encryption-assistant
 /encryption-assistant.exe
+
+# Local cryptographic material
+*.seed
+*.key
+*.identity.age

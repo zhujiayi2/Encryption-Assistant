@@ -52,7 +52,37 @@ func runWindow(app *workflow) error {
 	send(window, "setTitle:", ns(title))
 	send(window, "setReleasedWhenClosed:", false)
 	send(window, "center")
-	stack := send(class("NSStackView"), "new")
+	dropClass, err := objc.RegisterClass("EADropStack", objc.GetClass("NSStackView"), nil, nil, []objc.MethodDef{
+		{Cmd: selector("draggingEntered:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) uint64 {
+			if app.done != nil {
+				return 0
+			}
+			return 1
+		}},
+		{Cmd: selector("performDragOperation:"), Fn: func(_ objc.ID, _ objc.SEL, sender objc.ID) bool {
+			board := send(sender, "draggingPasteboard")
+			types := send(class("NSArray"), "arrayWithObject:", class("NSURL"))
+			list := send(board, "readObjectsForClasses:options:", types, objc.ID(0))
+			count := int(send(list, "count"))
+			if count < 1 || count > 32 {
+				return false
+			}
+			paths := make([]string, 0, count)
+			for i := 0; i < count; i++ {
+				item := send(list, "objectAtIndex:", i)
+				if !objc.Send[bool](item, selector("isFileURL")) {
+					return false
+				}
+				paths = append(paths, objc.Send[string](send(item, "path"), selector("UTF8String")))
+			}
+			return app.drop(paths)
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	stack := send(objc.ID(dropClass), "new")
+	send(stack, "registerForDraggedTypes:", send(class("NSArray"), "arrayWithObject:", ns("public.file-url")))
 	send(stack, "setOrientation:", 1)
 	send(stack, "setAlignment:", 5)
 	send(stack, "setSpacing:", float64(12))
@@ -107,7 +137,7 @@ func runWindow(app *workflow) error {
 		w.controls = append(w.controls, button)
 		send(stack, "addArrangedSubview:", button)
 	}
-	w.label = addLabel("请选择或生成密钥。")
+	w.label = addLabel("选择或生成密钥，也可将文件拖入窗口。")
 	w.enableControls(true)
 	send(class("NSTimer"), "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:",
 		float64(0.07), target, selector("tick:"), objc.ID(0), true)

@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"runtime"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -75,6 +77,9 @@ func runWindow(app *workflow) error {
 	w.window = windowNew(0)
 	windowTitle(w.window, title)
 	windowSize(w.window, 500, 340)
+	if err := registerGTKDrop(w, app, connect); err != nil {
+		return err
+	}
 	box := boxNew(1, 12)
 	border(box, 22)
 	containerAdd(w.window, box)
@@ -88,7 +93,7 @@ func runWindow(app *workflow) error {
 		pack(box, button, 0, 0, 0)
 		connect(button, "clicked", click, uintptr(index), 0, 0)
 	}
-	w.label = labelNew("请选择或生成密钥。")
+	w.label = labelNew("选择或生成密钥，也可将文件拖入窗口。")
 	wrap(w.label, 1)
 	pack(box, w.label, 1, 1, 0)
 	app.window = w
@@ -195,4 +200,55 @@ func (w *gtkWindow) secret(title string) ([]byte, error) {
 	secret := append([]byte(nil), unsafe.Slice(value, w.length(value))...)
 	setText(entry, "")
 	return secret, nil
+}
+
+type gtkTargetEntry struct {
+	Name        *byte
+	Flags, Info uint32
+}
+
+func registerGTKDrop(w *gtkWindow, app *workflow, connect func(uintptr, string, uintptr, uintptr, uintptr, int32) uint64) error {
+	var destination func(uintptr, int32, *gtkTargetEntry, int32, int32)
+	var uris func(uintptr) **byte
+	var freeVector func(**byte)
+	for _, binding := range []struct {
+		name     string
+		function any
+	}{
+		{"gtk_drag_dest_set", &destination}, {"gtk_selection_data_get_uris", &uris}, {"g_strfreev", &freeVector},
+	} {
+		address, err := purego.Dlsym(w.lib, binding.name)
+		if err != nil {
+			return err
+		}
+		purego.RegisterFunc(binding.function, address)
+	}
+	mime := []byte("text/uri-list\x00")
+	target := gtkTargetEntry{Name: &mime[0]}
+	destination(w.window, 7, &target, 1, 2)
+	runtime.KeepAlive(mime)
+	connect(w.window, "drag-data-received", purego.NewCallback(func(_ uintptr, _ uintptr, _ int32, _ int32, selection uintptr, _ uint32, _ uint32, _ uintptr) {
+		vector := uris(selection)
+		if vector == nil {
+			return
+		}
+		defer freeVector(vector)
+		var paths []string
+		for index := 0; index <= 32; index++ {
+			raw := *(**byte)(unsafe.Add(unsafe.Pointer(vector), uintptr(index)*unsafe.Sizeof(vector)))
+			if raw == nil {
+				break
+			}
+			if index == 32 {
+				return
+			}
+			value, err := url.Parse(string(unsafe.Slice(raw, w.length(raw))))
+			if err != nil || value.Scheme != "file" || (value.Host != "" && value.Host != "localhost") || value.RawQuery != "" || value.Fragment != "" {
+				return
+			}
+			paths = append(paths, value.Path)
+		}
+		app.drop(paths)
+	}), 0, 0, 0)
+	return nil
 }

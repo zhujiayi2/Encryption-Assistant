@@ -20,7 +20,7 @@ for arch in amd64 arm64; do
 done
 build linux loong64 "$package_dir/linux-loong64"
 
-go list -m -json github.com/ebitengine/purego golang.org/x/sys golang.org/x/crypto golang.org/x/term > "$package_dir/modules.json"
+go list -m -json github.com/ebitengine/purego golang.org/x/sys golang.org/x/crypto golang.org/x/term filippo.io/age filippo.io/hpke > "$package_dir/modules.json"
 go version > "$package_dir/go-version"
 python3 - "$package_dir" "$version" <<'PY'
 import hashlib
@@ -38,7 +38,7 @@ prefix = f"encryption-assistant-{version}"
 dist = temp / "deliverables"
 dist.mkdir()
 artifacts = []
-redistribution = [Path(name) for name in ("README.md", "LICENSE", "NOTICE")]
+redistribution = [Path(name) for name in ("README.md", "SECURITY.md", "MANAGEMENT.md", "LICENSE", "NOTICE")]
 redistribution.extend(sorted(Path("licenses").glob("*")))
 
 decoder = json.JSONDecoder()
@@ -162,10 +162,11 @@ for target, arch in (
         add_notices(archive)
 
 sources = redistribution + [Path(name) for name in (
-    ".gitignore", "go.mod", "go.sum", "main.go", "main_test.go",
+    ".gitignore", "go.mod", "go.sum", "main.go", "main_test.go", "share.go", "share_test.go", "update.go",
     "VERSION", "CHANGELOG.md", "FORMAT-VECTORS.md", "AUDIT-REMEDIATION.md", "packaging/encryption-assistant.desktop", ".github/workflows/ci.yml", ".github/workflows/release.yml", "scripts/package.sh", "scripts/test-removable-filesystems.sh",
 )]
 sources.extend(sorted(Path("internal").rglob("*.go")))
+sources.extend(sorted(Path("cmd").rglob("*.go")))
 with new_archive("source") as archive:
     for source in sorted(sources):
         add(archive, source, f"{prefix}/{source.as_posix()}", executable=source.suffix == ".sh")

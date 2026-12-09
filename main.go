@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 
@@ -16,6 +17,7 @@ import (
 	"encryption-assistant/internal/container"
 	"encryption-assistant/internal/folder"
 	"encryption-assistant/internal/output"
+	"encryption-assistant/internal/policy"
 	"golang.org/x/term"
 )
 
@@ -31,12 +33,23 @@ const usage = `  encryption-assistant ui
   encryption-assistant verify -key file.key -in input.eaf
   encryption-assistant encrypt-batch -key file.key -out dir -- file1 file2
   encryption-assistant decrypt-batch -key file.key -out dir -- file1.eaf file2.eaf
+  encryption-assistant share-keygen -out identity.age
+  encryption-assistant share-encrypt -to recipient.pub -in input -out shared.age
+  encryption-assistant share-decrypt -identity identity.age -in shared.age -out output
+  encryption-assistant update -trust-key update.pub [-out update.zip]
 
 Starting without arguments opens the local client.
 `
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	args := os.Args[1:]
+	ctx := context.Background()
+	if len(args) > 0 && args[0] != "ui" {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+	}
+	if err := runOperation(ctx, args, nil, readPassphrase); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -51,6 +64,19 @@ func runOperation(ctx context.Context, args []string, progress func(int), prompt
 		return client.Run(runOperation)
 	}
 	command := args[0]
+	rules, err := policy.Load()
+	if err != nil {
+		return fmt.Errorf("load local policy: %w", err)
+	}
+	switch command {
+	case "update":
+		if rules.DisableUpdates {
+			return errors.New("updates are disabled by local policy")
+		}
+		return runUpdate(ctx, args[1:])
+	case "share-keygen", "share-encrypt", "share-decrypt":
+		return runSharingWithPolicy(ctx, command, args[1:], prompt, rules)
+	}
 	if command == "help" || command == "--help" || command == "-h" {
 		fmt.Printf("Encryption Assistant | %s\n\n%s", version, usage)
 		return nil
@@ -108,7 +134,7 @@ func runOperation(ctx context.Context, args []string, progress func(int), prompt
 		if err != nil {
 			return err
 		}
-		return saveKey(ctx, outputPath, key, protect, prompt)
+		return saveKey(ctx, outputPath, key, protect || rules.RequireProtectedKeys, prompt)
 	}
 	if keyPath == "" || (command != "keyprotect" && !batch && inputPath == "") {
 		return errors.New("a key file and, for file operations, -in are required")
@@ -117,7 +143,7 @@ func runOperation(ctx context.Context, args []string, progress func(int), prompt
 	if err != nil {
 		return err
 	}
-	key, err := container.LoadKey(keyFile, func() ([]byte, error) { return prompt("Key passphrase: ") })
+	key, err := container.LoadKeyRequiringProtection(keyFile, func() ([]byte, error) { return prompt("Key passphrase: ") }, rules.RequireProtectedKeys && command != "keyprotect")
 	keyFile.Close()
 	defer clear(key[:])
 	if err != nil {
@@ -127,15 +153,18 @@ func runOperation(ctx context.Context, args []string, progress func(int), prompt
 		return saveKey(ctx, outputPath, key, true, prompt)
 	}
 	if batch {
-		return runBatch(ctx, strings.TrimSuffix(command, "-batch"), flags.Args(), outputPath, key)
+		return runBatch(ctx, strings.TrimSuffix(command, "-batch"), flags.Args(), outputPath, key, rules.RequirePaddedEnvelope)
 	}
-	if pad {
+	if pad || (rules.RequirePaddedEnvelope && (command == "encrypt" || command == "encrypt-envelope")) {
 		command = "encrypt-envelope-padded"
+	}
+	if rules.RequirePaddedEnvelope && command == "encrypt-dir" {
+		command = "encrypt-dir-padded"
 	}
 	return runFile(ctx, command, inputPath, outputPath, key, progress)
 }
 
-func runBatch(ctx context.Context, command string, inputs []string, destination string, key container.Key) error {
+func runBatch(ctx context.Context, command string, inputs []string, destination string, key container.Key, requirePadding bool) error {
 	defer clear(key[:])
 	if len(inputs) == 0 || destination == "" {
 		return errors.New("batch operation requires -out and at least one input")
@@ -181,6 +210,9 @@ func runBatch(ctx context.Context, command string, inputs []string, destination 
 		}
 		outputs = append(outputs, path)
 	}
+	if command == "encrypt" && requirePadding {
+		command = "encrypt-envelope-padded"
+	}
 	for i, source := range inputs {
 		if err := runFile(ctx, command, source, outputs[i], key, nil); err != nil {
 			return fmt.Errorf("processed %d of %d files; %s: %w", i, len(inputs), source, err)
@@ -191,7 +223,7 @@ func runBatch(ctx context.Context, command string, inputs []string, destination 
 
 func runFile(ctx context.Context, command, inputPath, outputPath string, key container.Key, progress func(int)) error {
 	defer clear(key[:])
-	if command == "encrypt-dir" {
+	if command == "encrypt-dir" || command == "encrypt-dir-padded" {
 		input, err := folder.Open(inputPath)
 		if err != nil {
 			return err
@@ -201,6 +233,9 @@ func runFile(ctx context.Context, command, inputPath, outputPath string, key con
 			archive, stop := input.Stream(ctx)
 			defer stop()
 			reader := &operationReader{ctx: ctx, source: archive, total: uint64(input.Size), progress: progress}
+			if command == "encrypt-dir-padded" {
+				return container.EncryptPaddedEnvelope(dst, reader, input.Size, key)
+			}
 			return container.Encrypt(dst, reader, input.Size, key)
 		})
 	}

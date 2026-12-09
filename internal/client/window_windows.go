@@ -11,6 +11,7 @@ var (
 	user    = syscall.NewLazyDLL("user32.dll")
 	kernel  = syscall.NewLazyDLL("kernel32.dll")
 	dialogs = syscall.NewLazyDLL("comdlg32.dll")
+	shell   = syscall.NewLazyDLL("shell32.dll")
 )
 
 type winClass struct {
@@ -75,6 +76,9 @@ func runWindow(app *workflow) error {
 				app.action(id - 100)
 				return 0
 			}
+		case 0x0233: // WM_DROPFILES
+			app.drop(droppedWindows(wp))
+			return 0
 		case 0x0113: // WM_TIMER
 			app.poll()
 		case 0x0010: // WM_CLOSE
@@ -101,6 +105,7 @@ func runWindow(app *workflow) error {
 	}
 	w.handle = handle
 	app.window = w
+	shell.NewProc("DragAcceptFiles").Call(handle, 1)
 	font, _, _ := syscall.NewLazyDLL("gdi32.dll").NewProc("GetStockObject").Call(17)
 	add := func(kind, text string, y, height, style, id uintptr) uintptr {
 		control, _, _ := create.Call(0, uintptr(unsafe.Pointer(wide(kind))), uintptr(unsafe.Pointer(wide(text))), 0x50000000|style,
@@ -112,7 +117,7 @@ func runWindow(app *workflow) error {
 	for i, name := range buttons {
 		w.controls = append(w.controls, add("BUTTON", name, uintptr(53+i*42), 34, 0x10000, uintptr(100+i)))
 	}
-	w.label = add("STATIC", "请选择或生成密钥。", 270, 55, 0, 0)
+	w.label = add("STATIC", "选择或生成密钥，也可将文件拖入窗口。", 270, 55, 0, 0)
 	w.enableControls(true)
 	user.NewProc("SetTimer").Call(handle, 1, 70, 0)
 	user.NewProc("ShowWindow").Call(handle, 5)
@@ -274,4 +279,27 @@ func (w *winWindow) secret(title string) ([]byte, error) {
 		return nil, context.Canceled
 	}
 	return secret, nil
+}
+
+func droppedWindows(drop uintptr) []string {
+	defer shell.NewProc("DragFinish").Call(drop)
+	query := shell.NewProc("DragQueryFileW")
+	count, _, _ := query.Call(drop, 0xffffffff, 0, 0)
+	if count < 1 || count > 32 {
+		return nil
+	}
+	paths := make([]string, 0, count)
+	for index := uintptr(0); index < count; index++ {
+		size, _, _ := query.Call(drop, index, 0, 0)
+		if size == 0 || size > 32767 {
+			return nil
+		}
+		value := make([]uint16, size+1)
+		read, _, _ := query.Call(drop, index, uintptr(unsafe.Pointer(&value[0])), size+1)
+		if read != size {
+			return nil
+		}
+		paths = append(paths, syscall.UTF16ToString(value))
+	}
+	return paths
 }

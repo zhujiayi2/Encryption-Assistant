@@ -9,7 +9,7 @@
 | Linux | x86-64、ARM64 | ZIP、DEB，GTK 3 图形界面与命令行 |
 | Linux | LoongArch64 | ZIP，仅命令行 |
 
-[发行版本](https://github.com/zhujiayi2/Encryption-Assistant/releases) · [版本记录](CHANGELOG.md) · [审计整改](AUDIT-REMEDIATION.md) · [测试向量](FORMAT-VECTORS.md)
+[发行版本](https://github.com/zhujiayi2/Encryption-Assistant/releases) · [版本记录](CHANGELOG.md) · [安全模型](SECURITY.md) · [管理策略](MANAGEMENT.md) · [审计整改](AUDIT-REMEDIATION.md) · [测试向量](FORMAT-VECTORS.md)
 
 ## 命令行
 
@@ -22,7 +22,7 @@ encryption-assistant decrypt -key archive.key -in report.zip.eaf -out report-res
 
 | 命令 | 用途 |
 |---|---|
-| `ui` | 启动原生桌面界面 |
+| `ui` | 启动原生桌面界面并接收拖入的文件或文件夹 |
 | `keygen` | 生成随机 256 位密钥。使用 `-protect` 启用口令保护 |
 | `keyprotect` | 将既有密钥重新封装到新的受口令保护的密钥文件 |
 | `encrypt` | 加密普通文件或压缩包 |
@@ -32,6 +32,16 @@ encryption-assistant decrypt -key archive.key -in report.zip.eaf -out report-res
 | `verify` | 验证完整密文，不写出明文 |
 | `decrypt` | 完整认证后解密并保存到新文件 |
 
+## 收件人共享
+
+```sh
+encryption-assistant share-keygen -out alice.identity.age > alice.pub
+encryption-assistant share-encrypt -to alice.pub -to bob.pub -in report.zip -out report.age
+encryption-assistant share-decrypt -identity alice.identity.age -in report.age -out report.zip
+```
+
+共享文件使用 age 格式。软件收件人使用 X25519，私钥文件使用口令保护。YubiKey 通过已安装的 `age-plugin-yubikey` 接入，公钥及身份分别通过 `-to-hardware`、`-hardware-identity` 提供。硬件操作需要对应的驱动及设备。
+
 ## 安全设计
 
 - **文件加密** · AES-256-GCM，HKDF-SHA-256，1 MiB 分块，文件头和序号参与认证。
@@ -39,6 +49,10 @@ encryption-assistant decrypt -key archive.key -in report.zip.eaf -out report-res
 - **输出发布** · 验证后发布，不覆盖现有文件。原生发布不可用时采用独占创建和复制。Linux 优先使用匿名暂存。
 - **容器开销** · 32 字节文件头，每块 16 字节认证标签。EAF v2 文件头记录原始长度；封装预览的填充模式公开长度区间。
 - **威胁模型** · 保护缺少密钥的一方无法读取或修改的静态密文。密钥、解密后的数据及原始终端均需单独保护。强制退出可能留下命名暂存文件。
+
+## 更新
+
+更新命令验证 Ed25519 签名、版本、平台和文件摘要，并支持定时检查及暂存 ZIP。更新通道使用单独分发的受信任公钥。配置见 [管理策略](MANAGEMENT.md)。
 
 ## 构建
 

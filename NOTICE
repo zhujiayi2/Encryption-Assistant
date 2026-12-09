@@ -7,3 +7,6 @@ This distribution includes the following third-party software:
 - Go runtime and standard library, Copyright The Go Authors (BSD-3-Clause).
 
 Full applicable notices and license texts are in the licenses directory.
+
+The recipient sharing feature additionally includes filippo.io/age and
+filippo.io/hpke. The applicable license texts are in the licenses directory.

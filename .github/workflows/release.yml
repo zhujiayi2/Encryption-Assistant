@@ -37,6 +37,19 @@ jobs:
           go test -race ./...
           bash scripts/package.sh
           (cd dist && sha256sum -c SHA256SUMS)
+      - name: Sign update manifest when configured
+        env:
+          UPDATE_SIGNING_SEED: ${{ secrets.UPDATE_SIGNING_SEED }}
+        run: |
+          if [[ -z "$UPDATE_SIGNING_SEED" ]]; then
+            echo "Update channel not configured for this release"
+            exit 0
+          fi
+          key=$(mktemp)
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "$UPDATE_SIGNING_SEED" > "$key"
+          unset UPDATE_SIGNING_SEED
+          go run ./cmd/update-sign -key "$key" -dist dist
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: dist/*

@@ -45,12 +45,19 @@ func ProtectKey(key Key, passphrase []byte) ([]byte, error) {
 // LoadKey accepts legacy raw keys or prompts for a passphrase after validating
 // the fixed-size protected key envelope.
 func LoadKey(r io.Reader, prompt func() ([]byte, error)) (Key, error) {
+	return LoadKeyRequiringProtection(r, prompt, false)
+}
+
+func LoadKeyRequiringProtection(r io.Reader, prompt func() ([]byte, error), required bool) (Key, error) {
 	data, err := io.ReadAll(io.LimitReader(r, int64(keyFileSize+1)))
 	defer clear(data)
 	if err != nil {
 		return Key{}, err
 	}
 	if len(data) == KeySize {
+		if required {
+			return Key{}, errors.New("local policy requires a passphrase-protected key file")
+		}
 		return Key(data), nil
 	}
 	if len(data) != keyFileSize || !bytes.HasPrefix(data, []byte(keyFileMagic)) {

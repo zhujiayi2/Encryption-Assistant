@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 var errNoAtomicPublish = errors.New("filesystem does not support atomic publishing")
@@ -44,6 +45,7 @@ func WriteContext(ctx context.Context, path string, write func(io.Writer) error)
 		return err
 	}
 	parent := filepath.Dir(path)
+	sweepStale(parent, time.Now())
 	file, discard, err := stage(parent)
 	if err != nil {
 		return err
@@ -72,7 +74,7 @@ func WriteContext(ctx context.Context, path string, write func(io.Writer) error)
 }
 
 func namedStage(parent string) (*os.File, func(), error) {
-	dir, err := os.MkdirTemp(parent, ".eaf-stage-*")
+	dir, err := os.MkdirTemp(parent, stagePrefix+"*")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -80,15 +82,36 @@ func namedStage(parent string) (*os.File, func(), error) {
 		os.Remove(dir)
 		return nil, nil, err
 	}
+	markPath := filepath.Join(dir, stageMarker)
+	marker, err := os.OpenFile(markPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		os.Remove(dir)
+		return nil, nil, err
+	}
+	locked := lockStage(marker) == nil
+	if locked {
+		// A filesystem without locks still supports staging. Such stages remain
+		// unmarked and are never automatically swept.
+		if _, err := marker.WriteString(stageMagic); err != nil {
+			marker.Close()
+			os.Remove(markPath)
+			os.Remove(dir)
+			return nil, nil, err
+		}
+	}
 	path := filepath.Join(dir, "data")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
+		marker.Close()
+		os.Remove(markPath)
 		os.Remove(dir)
 		return nil, nil, err
 	}
 	return file, func() {
 		file.Close()
 		os.Remove(path)
+		marker.Close()
+		os.Remove(markPath)
 		os.Remove(dir)
 	}, nil
 }
