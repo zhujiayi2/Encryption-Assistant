@@ -144,6 +144,7 @@ type winWindow struct {
 	texts                                      map[uintptr]string
 
 	promptProc    uintptr
+	promptClass   bool
 	promptHandler func(uintptr, uint32, uintptr, uintptr) uintptr
 }
 
@@ -692,12 +693,17 @@ func (w *winWindow) prompt(layout promptLayout) ([]byte, error) {
 			return result
 		})
 	}
-	class := winClass{Proc: w.promptProc, Instance: w.instance, Background: w.brush(colourCard), ClassName: className}
-	class.Size = uint32(unsafe.Sizeof(class))
-	if atom, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
-		return nil, fmt.Errorf("could not open the passphrase window: %w", err)
+	if !w.promptClass {
+		// The class is registered once and kept. Unregistering it would make
+		// Windows delete its background brush, so it gets a brush of its own.
+		background, _, _ := gdi.NewProc("CreateSolidBrush").Call(uintptr(colourCard))
+		class := winClass{Proc: w.promptProc, Instance: w.instance, Background: background, ClassName: className}
+		class.Size = uint32(unsafe.Sizeof(class))
+		if atom, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
+			return nil, fmt.Errorf("could not open the passphrase window: %w", err)
+		}
+		w.promptClass = true
 	}
-	defer user.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(className)), w.instance)
 
 	// Lay the dialog out top to bottom, in 96-dpi units.
 	const width = 440
