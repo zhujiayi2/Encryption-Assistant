@@ -33,12 +33,12 @@ const usage = `  encryption-assistant ui
   encryption-assistant verify -key file.key -in input.eaf
   encryption-assistant encrypt-batch -key file.key -out dir -- file1 file2
   encryption-assistant decrypt-batch -key file.key -out dir -- file1.eaf file2.eaf
-  encryption-assistant share-keygen -out identity.age
-  encryption-assistant share-encrypt -to recipient.pub -in input -out shared.age
-  encryption-assistant share-decrypt -identity identity.age -in shared.age -out output
   encryption-assistant update -trust-key update.pub [-out update.zip]
 
-Starting without arguments opens the local client.
+Starting without arguments opens the desktop app.
+
+New key passphrases need at least 8 characters, including an uppercase
+letter, a lowercase letter and a special character (e.g. ! @ # $ % & *).
 `
 
 func main() {
@@ -75,7 +75,7 @@ func runOperation(ctx context.Context, args []string, progress func(int), prompt
 		}
 		return runUpdate(ctx, args[1:])
 	case "share-keygen", "share-encrypt", "share-decrypt":
-		return runSharingWithPolicy(ctx, command, args[1:], prompt, rules)
+		return fmt.Errorf("%s was removed in v0.3.0; recipient sharing is no longer supported", command)
 	}
 	if command == "help" || command == "--help" || command == "-h" {
 		fmt.Printf("Encryption Assistant | %s\n\n%s", version, usage)
@@ -139,12 +139,7 @@ func runOperation(ctx context.Context, args []string, progress func(int), prompt
 	if keyPath == "" || (command != "keyprotect" && !batch && inputPath == "") {
 		return errors.New("a key file and, for file operations, -in are required")
 	}
-	keyFile, err := os.Open(keyPath)
-	if err != nil {
-		return err
-	}
-	key, err := container.LoadKeyRequiringProtection(keyFile, func() ([]byte, error) { return prompt("Key passphrase: ") }, rules.RequireProtectedKeys && command != "keyprotect")
-	keyFile.Close()
+	key, err := loadKey(keyPath, prompt, rules.RequireProtectedKeys && command != "keyprotect")
 	defer clear(key[:])
 	if err != nil {
 		return err
@@ -291,22 +286,39 @@ func runFile(ctx context.Context, command, inputPath, outputPath string, key con
 	})
 }
 
+// loadKey opens a key file, asking again when a passphrase is wrong.
+func loadKey(path string, prompt func(string) ([]byte, error), requireProtection bool) (container.Key, error) {
+	text := client.PromptUnlock
+	for attempt := 1; ; attempt++ {
+		keyFile, err := os.Open(path)
+		if err != nil {
+			return container.Key{}, err
+		}
+		asked := false
+		key, err := container.LoadKeyRequiringProtection(keyFile, func() ([]byte, error) {
+			asked = true
+			return prompt(text)
+		}, requireProtection)
+		keyFile.Close()
+		if err == nil || !asked || attempt == passphraseAttempts || !errors.Is(err, container.ErrInvalidKeyFile) {
+			return key, err
+		}
+		text = client.PromptUnlockRetry
+	}
+}
+
+// passphraseAttempts bounds how often a new passphrase is asked for before
+// key creation gives up.
+const passphraseAttempts = 3
+
 func saveKey(ctx context.Context, path string, key container.Key, protect bool, prompt func(string) ([]byte, error)) error {
 	defer clear(key[:])
 	data := key[:]
 	if protect {
-		passphrase, err := prompt("New key passphrase: ")
+		passphrase, err := newPassphrase(prompt)
 		defer clear(passphrase)
 		if err != nil {
 			return err
-		}
-		confirmation, err := prompt("Repeat key passphrase: ")
-		defer clear(confirmation)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(passphrase, confirmation) {
-			return errors.New("passphrases do not match")
 		}
 		data, err = container.ProtectKey(key, passphrase)
 		if err != nil {
@@ -319,10 +331,49 @@ func saveKey(ctx context.Context, path string, key container.Key, protect bool, 
 	})
 }
 
+// newPassphrase asks for a new passphrase and its confirmation, explaining
+// what is wrong and asking again rather than failing on the first mistake.
+func newPassphrase(prompt func(string) ([]byte, error)) ([]byte, error) {
+	var problem error
+	for range passphraseAttempts {
+		if problem != nil {
+			fmt.Fprintln(os.Stderr, problem)
+		}
+		passphrase, err := prompt(client.PromptNew)
+		if err != nil {
+			clear(passphrase)
+			return nil, err
+		}
+		if problem = container.ValidatePassphrase(passphrase); problem != nil {
+			clear(passphrase)
+			continue
+		}
+		confirmation, err := prompt(client.PromptRepeat)
+		same := bytes.Equal(passphrase, confirmation)
+		clear(confirmation)
+		if err != nil {
+			clear(passphrase)
+			return nil, err
+		}
+		if same {
+			return passphrase, nil
+		}
+		clear(passphrase)
+		problem = errors.New("the two passphrases do not match")
+	}
+	return nil, fmt.Errorf("no key was created: %w", problem)
+}
+
 func readPassphrase(prompt string) ([]byte, error) {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
-		return nil, errors.New("protected key files currently require an interactive terminal")
+		return nil, errors.New("a passphrase is needed, so run this command in an interactive terminal")
+	}
+	if prompt == client.PromptNew {
+		fmt.Fprintln(os.Stderr, "Your passphrase needs:")
+		for _, rule := range container.CheckPassphrase(nil) {
+			fmt.Fprintln(os.Stderr, "  -", rule.Label)
+		}
 	}
 	fmt.Fprint(os.Stderr, prompt)
 	passphrase, err := term.ReadPassword(fd)

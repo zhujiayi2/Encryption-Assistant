@@ -1,18 +1,32 @@
-# 版本记录
+# Changelog
+
+## 0.3.0
+
+- Redesigned desktop app: three clearly numbered steps (key, files, encrypt or decrypt), a status banner that tells you what to do next, a progress bar, and buttons that are only enabled when they can be used.
+- New key passphrases need at least 8 characters with an uppercase letter, a lowercase letter and a special character. The rules are shown while you type, with a tick for each one met, and **Create key** is enabled only once all are met and both entries match. This replaces the unexplained 16-character minimum that made key creation fail.
+- A wrong passphrase is asked for again (up to three times) instead of failing the whole operation. A "Show passphrase" option was added on Windows and Linux.
+- Encrypting or decrypting several items asks for the passphrase once and for a single destination folder, instead of once per file.
+- Files can be added with **Add files…** (multiple selection) and **Add folder…**, as well as by drag and drop.
+- The app remembers the last key used, and explains errors in plain language.
+- All text in the app, packaging and documentation is now in English.
+- Removed recipient sharing (`share-keygen`, `share-encrypt`, `share-decrypt`) and its dependencies, filippo.io/age and filippo.io/hpke. The `required_sharing_recipient` policy field is still accepted but ignored.
+- Windows: modern visual styles, Segoe UI fonts and sharp text on high-DPI screens.
+
+Keys protected under earlier versions keep working with their existing passphrases.
 
 ## 0.2.2
 
-- 新增多收件人共享、YubiKey 插件入口、桌面拖放、系统管理策略和签名更新暂存。
-- 新增 Argon2id 口令保护密钥文件与 keyprotect 命令，保留 EAF v2 格式。
-- 桌面文件操作显示进度并允许取消。
-- 新增 encrypt-dir，将文件夹流式封装为 TAR 后加密，并提供批量加解密命令。
-- 加入每文件数据密钥与可选长度填充的封装预览。
-- 解密先验证完整文件，再二次认证并解密。新增只检查完整性的 verify 命令。
-- 优先使用各平台的原生无覆盖发布操作。在不支持的文件系统上，使用独占创建和复制。
-- 修复 Windows 文件对话框、窗口创建和消息循环向 Win32 传递指针的方式。
-- 项目采用 Apache-2.0。发行包附带第三方许可证、构建清单和文件校验值。
-- 增加 Linux 和 Windows ARM64 ZIP、Linux Debian 安装包、LoongArch64 命令行包，以及跨平台 CI 和解析模糊测试。
+- Added multi-recipient sharing, a YubiKey plug-in entry point, desktop drag and drop, administrator policy and signed update staging.
+- Added Argon2id passphrase-protected key files and the `keyprotect` command, keeping the EAF v2 format.
+- Desktop file operations show progress and can be cancelled.
+- Added `encrypt-dir`, which streams a folder into a TAR archive and encrypts it, plus batch encryption and decryption commands.
+- Added a preview envelope format with a data key per file and optional length padding.
+- Decryption verifies the whole file first, then authenticates and decrypts again. Added the `verify` command to check integrity only.
+- Uses each platform's native no-replace publishing where available, and exclusive creation with copying elsewhere.
+- Fixed how pointers are passed to Win32 for file dialogs, window creation and the message loop.
+- The project is licensed under Apache-2.0. Releases include third-party licences, a build manifest and file checksums.
+- Added Linux and Windows ARM64 ZIPs, Linux Debian packages, a LoongArch64 command-line package, cross-platform CI and parser fuzzing.
 
 ## 0.2.1
 
-- 发布 EAF v2 原生桌面客户端和命令行。EAF v1 实验文件不在支持范围内。
+- Released the EAF v2 native desktop app and command line. Experimental EAF v1 files are not supported.

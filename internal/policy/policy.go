@@ -11,10 +11,13 @@ import (
 )
 
 type Policy struct {
-	RequireProtectedKeys     bool   `json:"require_protected_keys"`
-	RequirePaddedEnvelope    bool   `json:"require_padded_envelope"`
-	RequiredSharingRecipient string `json:"required_sharing_recipient"`
-	DisableUpdates           bool   `json:"disable_updates"`
+	RequireProtectedKeys  bool `json:"require_protected_keys"`
+	RequirePaddedEnvelope bool `json:"require_padded_envelope"`
+	DisableUpdates        bool `json:"disable_updates"`
+
+	// RetiredSharingRecipient is accepted so policy files written for v0.2.x
+	// still load. Recipient sharing was removed in v0.3.0 and it has no effect.
+	RetiredSharingRecipient string `json:"required_sharing_recipient"`
 }
 
 func Load() (Policy, error) {

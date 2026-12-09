@@ -20,7 +20,7 @@ for arch in amd64 arm64; do
 done
 build linux loong64 "$package_dir/linux-loong64"
 
-go list -m -json github.com/ebitengine/purego golang.org/x/sys golang.org/x/crypto golang.org/x/term filippo.io/age filippo.io/hpke > "$package_dir/modules.json"
+go list -m -json github.com/ebitengine/purego golang.org/x/sys golang.org/x/crypto golang.org/x/term > "$package_dir/modules.json"
 go version > "$package_dir/go-version"
 python3 - "$package_dir" "$version" <<'PY'
 import hashlib
@@ -144,7 +144,7 @@ plist = {
     "CFBundleExecutable": "EncryptionAssistant",
     "CFBundleIdentifier": "app.encryption-assistant.desktop",
     "CFBundleName": "Encryption Assistant",
-    "CFBundleDisplayName": "文件加密助手",
+    "CFBundleDisplayName": "Encryption Assistant",
     "CFBundlePackageType": "APPL",
     "CFBundleShortVersionString": version,
     "CFBundleVersion": version,
@@ -162,7 +162,7 @@ for target, arch in (
         add_notices(archive)
 
 sources = redistribution + [Path(name) for name in (
-    ".gitignore", "go.mod", "go.sum", "main.go", "main_test.go", "share.go", "share_test.go", "update.go",
+    ".gitignore", "go.mod", "go.sum", "main.go", "main_test.go", "update.go",
     "VERSION", "CHANGELOG.md", "FORMAT-VECTORS.md", "AUDIT-REMEDIATION.md", "packaging/encryption-assistant.desktop", ".github/workflows/ci.yml", ".github/workflows/release.yml", "scripts/package.sh", "scripts/test-removable-filesystems.sh",
 )]
 sources.extend(sorted(Path("internal").rglob("*.go")))

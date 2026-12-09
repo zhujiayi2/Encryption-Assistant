@@ -1,39 +1,38 @@
-# v0.2.1 审计整改记录
+# Audit remediation record
 
-对照 2026-12-09 的《Security & Architecture Audit》。原生离线客户端保留 EAF v2。用户确认继续拒绝 v0.1 实验文件、项目采用 Apache-2.0、暂不进入要求国密认证的市场。
+Tracked against the *Security & Architecture Audit* dated 2026-12-09, first addressed in v0.2.1 and updated for v0.3.0. The native offline client keeps EAF v2. The owner confirmed that experimental v0.1 files stay unsupported, that the project uses Apache-2.0, and that markets requiring Chinese national (SM) cryptography certification are out of scope for now.
 
-| 项目 | 状态 | 当前结果或剩余工作 |
+| Item | Status | Current result or remaining work |
 |---|---|---|
-| C1 密钥管理 | 部分完成 | 增加 Argon2id/AES-GCM 口令保护密钥文件，原生桌面与终端支持生成和解锁，终端支持封装旧密钥。已有 EAF v3 对称恢复槽预览，新增 age 多收件人公钥共享和 YubiKey 插件入口。YubiKey 真机测试与系统密钥库仍待完成。 |
-| C2 旧格式 | 已决议 | 保留 EAF v2。按用户决定拒绝 EAF v1，有回归测试。 |
-| H1 输出发布 | 已实现，待目标机测试 | Linux 匿名暂存或 no-replace rename，macOS exclusive rename，Windows no-replace MoveFileEx。原生发布不支持时独占创建再复制。Linux 已测原生命名暂存、并发和复制路径。GitHub Actions 的 FAT32/exFAT 挂载测试已通过。网络共享仍待验证。 |
-| H2 明文暂存 | 部分完成 | 先完整认证，再再次逐块认证并比对两遍密文的摘要。Linux 优先使用匿名暂存，其他情况使用隐藏暂存目录。命名暂存可能在强制退出后残留，新增基于标记、超时和非阻塞文件锁的回收。 |
-| H3 可信分发 | 部分完成 | 增加可复现构建、SBOM、校验清单和 amd64/ARM64 Debian 安装包。发布工作流配置 GitHub 构建来源证明，尚未在 GitHub 上运行。Windows 签名、MSI/MSIX，macOS 签名、公证和安装包，以及签名校验清单、RPM 和麒麟商店包仍待完成。Apple 签名与公证经确认不作为当前发布条件。Windows 公开受信任的签名尚未配置。正式更新通道要求仓库签名 Secret 和对应公钥，缺少配置时发布工作流应停止。 |
-| H4 平台架构 | 已增加构建，待实机测试 | Linux 和 Windows 新增 ARM64，Linux 新增 LoongArch64 命令行包。LoongArch 原生 GUI 和麒麟 UKUI 测试仍待完成。 |
-| H5 国密 | 经确认不纳入 | 继续使用 AES 套件。 |
-| H6 Windows FFI | 已修复，待实机测试 | Win32 调用直接在参数位置将 Go 指针转换为 uintptr。Windows runner 测试和窗口启动检查已通过，GUI 压力测试仍待运行。 |
-| M1 元数据 | 部分完成 | EAF v2 保留现有格式；封装预览可选择 PADME 隐藏精确长度。私密文件名与随机命名仍待完成。 |
-| M2 密钥承诺 | 待实现 | v3 预览带头部密钥承诺和恢复槽类型，现行 v2 仍以统一认证错误报告损坏或错密钥。 |
-| M3 格式扩展 | 待实现 | v3 预览带版本、套件和恢复槽类型，格式尚未定稿。 |
-| M4 进度与取消 | 已实现，待跨平台实测 | 桌面显示读取进度，取消在发布前撤销操作并清理暂存。正在执行的系统调用需先返回。 |
-| M5 覆盖体验 | 部分完成 | GUI 和 CLI 均坚持拒绝覆盖，提交时再次由系统保证。GUI 保存对话框的各平台提示仍待统一。 |
-| M6 文件夹和批量 | 部分完成 | 命令行可将文件夹无明文暂存地流式封装为 TAR 后加密。命令行提供批量加解密。新增原生桌面拖放入口。 |
-| M7 测试 | 部分完成 | 加入 CI、独立已知答案向量、模糊测试、输出竞争与复制回归测试。Windows/macOS 测试与 FAT32/exFAT 挂载已通过。完整 GUI 操作与银河麒麟实机测试仍待补齐。 |
-| M8 Linux 桌面 | 部分完成 | 保留 GTK 3，增加桌面入口和命令行候选包。UKUI、Wayland 实测与 MIME 打开关联仍待完成。 |
-| M9 授权 | 已完成 | Apache-2.0 项目许可证、NOTICE、适用的第三方及 Go 许可证和专利声明随包分发。 |
-| L1 内存密钥 | 部分完成 | 尽力清理 Go 中的输入密钥、副本、分块派生密钥和数据缓冲区。操作系统内存锁、转储控制和运行时副本还需专项验证。 |
-| L2 目录耐久性 | 已实现，待目标机测试 | Unix 在发布后同步父目录；Windows 原生移动请求 write-through。文件系统拒绝目录同步时，无法提供相同的断电保证。 |
-| L3 版本 | 已完成 | VERSION 为构建版本单一来源，链接器注入 CLI，脚本生成归档版本和 macOS 元数据。另有 CHANGELOG。 |
-| L4 原生外观 | 部分完成 | macOS 加入应用菜单和 Cmd+Q，Windows DPI manifest、版本资源和各平台应用图标仍待完成。 |
-| L5 本地化 | 待实现 | 桌面界面仍以中文为主。 |
+| C1 Key management | Partly done | Added Argon2id/AES-GCM passphrase-protected key files. The desktop app and terminal can create and unlock them, and the terminal can wrap older keys. v0.3.0 shows the passphrase rules (8+ characters, upper and lower case, a special character) while typing and asks again after a wrong passphrase. An EAF v3 symmetric recovery-slot preview exists. Recipient sharing (age and the YubiKey plug-in) was removed in v0.3.0 at the owner's request. Operating-system keychain integration is still to do. |
+| C2 Legacy format | Decided | EAF v2 is kept. EAF v1 is rejected, as decided by the owner, with a regression test. |
+| H1 Publishing output | Implemented, awaiting target-machine testing | Linux anonymous staging or no-replace rename, macOS exclusive rename, Windows no-replace MoveFileEx. Where native publishing is unsupported, exclusive creation then copying. Linux native named staging, concurrency and copying have been tested. The FAT32/exFAT mount tests pass on GitHub Actions. Network shares are still to be verified. |
+| H2 Plaintext staging | Partly done | The file is fully authenticated, then authenticated chunk by chunk again, and the digests of both passes are compared. Linux prefers anonymous staging; elsewhere a hidden staging folder is used. Named staging files can survive a forced exit; they are reclaimed using markers, a timeout and non-blocking file locks. |
+| H3 Trusted distribution | Partly done | Reproducible builds, SBOM, checksum list and amd64/ARM64 Debian packages. The release workflow configures GitHub build provenance. Windows signing and MSI/MSIX, macOS signing, notarisation and installer, a signed checksum list, RPM and Kylin store packages are still to do. Apple signing and notarisation were confirmed as not required for current releases. Publicly trusted Windows signing is not yet configured. The formal update channel requires the repository signing secret and matching public key; the release workflow stops if either is missing. |
+| H4 Platform architectures | Builds added, awaiting device testing | Added ARM64 for Linux and Windows, and a LoongArch64 command-line package for Linux. A native LoongArch desktop app and Kylin UKUI testing are still to do. |
+| H5 SM cryptography | Confirmed out of scope | The AES suite stays. |
+| H6 Windows FFI | Fixed, awaiting device testing | Win32 calls convert Go pointers to uintptr directly in argument position. The Windows runner tests and window start-up check pass; GUI stress tests are still to run. The v0.3.0 window was rebuilt with Common Controls 6 and DPI awareness and needs hands-on checking on Windows 10 and 11. |
+| M1 Metadata | Partly done | EAF v2 keeps its format; the envelope preview can use PADME padding to hide the exact length. Private file names and random naming are still to do. |
+| M2 Key commitment | To do | The v3 preview has a header key commitment and recovery-slot types; v2 still reports damage and a wrong key with the same authentication error. |
+| M3 Format extensibility | To do | The v3 preview carries version, suite and recovery-slot type, but the format is not final. |
+| M4 Progress and cancelling | Implemented, awaiting cross-platform testing | The desktop app shows progress; cancelling stops the task before anything is published and cleans up staging. A system call already in progress must return first. |
+| M5 Overwrite handling | Partly done | Both the desktop app and command line refuse to overwrite, and the operating system enforces this again when saving. v0.3.0 checks batch destinations before starting and explains clashes in plain language. |
+| M6 Folders and batches | Done | The command line streams folders into TAR and encrypts them without staging plaintext, and offers batch commands. The v0.3.0 desktop app accepts several files and folders (by dialog or drag and drop), asks once for a destination folder and once for the passphrase. |
+| M7 Testing | Partly done | CI, independent known-answer vectors, fuzzing, output race and copy regression tests, and v0.3.0 tests for the desktop workflow and passphrase handling. Windows/macOS tests and FAT32/exFAT mounts pass. Full GUI and Galaxy Kylin device testing are still to do. |
+| M8 Linux desktop | Partly done | GTK 3 is kept, with a desktop entry and command-line packages. UKUI and Wayland testing, and MIME "open with" associations, are still to do. |
+| M9 Licensing | Done | The Apache-2.0 licence, NOTICE, applicable third-party and Go licences and patent notices ship with every package. |
+| L1 Keys in memory | Partly done | Best-effort clearing of entered passphrases, copies, per-chunk keys and data buffers in Go. An unlocked passphrase is kept only until the current desktop task ends. Operating-system memory locking, dump controls and runtime copies need specialist review. |
+| L2 Folder durability | Implemented, awaiting target-machine testing | Unix syncs the parent folder after publishing; Windows native moves request write-through. Filesystems that refuse folder sync cannot give the same power-loss guarantee. |
+| L3 Versioning | Done | VERSION is the single source of the build version, injected into the command line by the linker; the scripts generate archive versions and macOS metadata. A CHANGELOG is kept. |
+| L4 Native look and feel | Partly done | v0.3.0 redesigned all three desktop windows, added Windows visual styles and DPI scaling, and a macOS app menu with Cmd+Q. A Windows version resource and app icons for each platform are still to do. |
+| L5 Localisation | Done for English | All interface text, packaging and documentation are in English as of v0.3.0. Other languages would need a translation layer. |
 
-另加了 `verify` 命令，可完整认证而不写明文。正式签名分发、实机验收和外部密码评审分别需要发布权限、目标设备和独立审查资源。
+A `verify` command was also added, which fully authenticates without writing plaintext. Formal signed distribution, device acceptance testing and an external cryptographic review need release credentials, target devices and independent reviewers respectively.
 
-已知漏洞扫描基于 Go 官方漏洞仓库快照 `99ef9852f309c66f2a4f7262b4bb4dd6659e62be`。Go 1.27.5 和当前依赖下，七个目标未报告已知漏洞。扫描不是完整密码评审或漏洞不存在的证明。
+The known-vulnerability scan used Go vulnerability database snapshot `99ef9852f309c66f2a4f7262b4bb4dd6659e62be`. With Go 1.27.5 and the current dependencies, no known vulnerabilities were reported for the seven targets. A scan is not a full cryptographic review, nor proof that no vulnerabilities exist.
 
-## 扩展功能验收
+## Extended feature acceptance
 
-- 收件人共享采用 age X25519，支持多个独立收件人。YubiKey 集成限定为 age-plugin-yubikey，需设备和已安装驱动。
-- 桌面接收文件及文件夹拖放。批量数据逐项提交，故障前已完成的输出保留。
-- 管理策略支持要求口令保护和填充、组织共享收件人、禁用更新。
-- 更新客户端验证 Ed25519 签名、有效期、版本、平台与摘要，并支持周期检查和自动暂存。正式更新通道需单独配置签名种子。
+- The desktop app accepts files and folders by dialog or drag and drop. Batches are committed one item at a time, and outputs that finished before a failure are kept.
+- Administrator policy supports requiring passphrase protection and padding, and disabling updates.
+- The update client verifies the Ed25519 signature, expiry, version, platform and digest, and supports periodic checks and automatic staging. The formal update channel needs its signing seed configured separately.

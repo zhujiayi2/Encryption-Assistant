@@ -3,10 +3,17 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"encryption-assistant/internal/client"
+	"encryption-assistant/internal/container"
 )
 
 func TestCLIOutputCommit(t *testing.T) {
@@ -131,6 +138,66 @@ func TestBatchFileOperations(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(restored, name))
 		if err != nil || string(data) != expected {
 			t.Fatalf("%s: %q, %v", name, data, err)
+		}
+	}
+}
+
+// scripted answers prompts in order and records what was asked.
+func scripted(answers ...string) (func(string) ([]byte, error), *[]string) {
+	var asked []string
+	return func(text string) ([]byte, error) {
+		asked = append(asked, text)
+		if len(answers) == 0 {
+			return nil, io.EOF
+		}
+		next := answers[0]
+		answers = answers[1:]
+		return []byte(next), nil
+	}, &asked
+}
+
+func TestProtectedKeyPassphraseRetries(t *testing.T) {
+	dir := t.TempDir()
+	key, plain, sealed := filepath.Join(dir, "k"), filepath.Join(dir, "p"), filepath.Join(dir, "p.eaf")
+	if err := os.WriteFile(plain, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Too weak, then a mismatch, then right.
+	prompt, asked := scripted("password", "Kopi-O kosong", "Kopi-O kosong!", "Kopi-O kosong", "Kopi-O kosong")
+	if err := runOperation(context.Background(), []string{"keygen", "-protect", "-out", key}, nil, prompt); err != nil {
+		t.Fatal(err)
+	}
+	if len(*asked) != 5 {
+		t.Fatalf("asked %q", *asked)
+	}
+	// A wrong passphrase is asked again rather than failing outright.
+	prompt, asked = scripted("kopi-o kosong", "Kopi-O kosong")
+	if err := runOperation(context.Background(), []string{"encrypt", "-key", key, "-in", plain, "-out", sealed}, nil, prompt); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{client.PromptUnlock, client.PromptUnlockRetry}; !slices.Equal(*asked, want) {
+		t.Fatalf("asked %q, want %q", *asked, want)
+	}
+	prompt, _ = scripted("a", "b", "c", "d")
+	err := runOperation(context.Background(), []string{"verify", "-key", key, "-in", sealed}, nil, prompt)
+	if !errors.Is(err, container.ErrInvalidKeyFile) {
+		t.Fatalf("three wrong passphrases: %v", err)
+	}
+	// Weak passphrases three times in a row give up without writing a key.
+	prompt, _ = scripted("weak", "weak", "weak")
+	other := filepath.Join(dir, "other")
+	if err := runOperation(context.Background(), []string{"keygen", "-protect", "-out", other}, nil, prompt); err == nil {
+		t.Fatal("created a key with a weak passphrase")
+	}
+	if _, err := os.Stat(other); !os.IsNotExist(err) {
+		t.Fatalf("key written anyway: %v", err)
+	}
+}
+
+func TestSharingCommandsRemoved(t *testing.T) {
+	for _, command := range []string{"share-keygen", "share-encrypt", "share-decrypt"} {
+		if err := run([]string{command}); err == nil || !strings.Contains(err.Error(), "removed") {
+			t.Fatalf("%s: %v", command, err)
 		}
 	}
 }
