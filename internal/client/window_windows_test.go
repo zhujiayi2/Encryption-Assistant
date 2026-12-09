@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -87,6 +89,34 @@ func TestWindowsPassphraseDialogs(t *testing.T) {
 		case c.values != nil && (err != nil || string(secret) != c.want):
 			report(t, "%s: got %q, %v", c.name, secret, err)
 		}
+	}
+
+	// Typing a name without an extension in the save dialog must still give
+	// a file with the right extension.
+	dir := t.TempDir()
+	saved := make(chan error, 1)
+	go func() {
+		findWindow := user.NewProc("FindWindowW")
+		for range 200 {
+			time.Sleep(50 * time.Millisecond)
+			dialog, _, _ := findWindow.Call(0, uintptr(unsafe.Pointer(wide("Save test"))))
+			if dialog == 0 {
+				continue
+			}
+			time.Sleep(300 * time.Millisecond)
+			procSend.Call(dialog, 0x0468, 0x047C, uintptr(unsafe.Pointer(wide("plain")))) // CDM_SETCONTROLTEXT, file name box
+			user.NewProc("PostMessageW").Call(dialog, wmCommand, 1, 0)
+			saved <- nil
+			return
+		}
+		saved <- errors.New("the save dialog never appeared")
+	}()
+	path := withExtension(w.save("Save test", dir, "report.docx"), ".docx")
+	if err := <-saved; err != nil {
+		report(t, "save: %v", err)
+	}
+	if want := filepath.Join(dir, "plain.docx"); !strings.EqualFold(path, want) {
+		report(t, "save: got %q, want %q", path, want)
 	}
 
 	// The app opens the dialog from its timer, inside the main window's

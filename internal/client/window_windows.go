@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -523,6 +524,15 @@ func (w *winWindow) fileDialog(title, dir, name string, save, multiple bool) []s
 	}
 	if dir != "" {
 		options.InitialDir = wide(dir)
+	}
+	if ext := filepath.Ext(name); save && len(ext) > 1 {
+		// Name the file type so that Windows keeps the extension, even when
+		// Explorer hides extensions and the person retypes the name.
+		label := strings.ToUpper(ext[1:]) + " file (*" + ext + ")\x00*" + ext + "\x00All files (*.*)\x00*.*\x00\x00"
+		filter := utf16.Encode([]rune(label))
+		options.Filter = &filter[0]
+		options.FilterIndex = 1
+		options.DefaultExtension = wide(ext[1:])
 	}
 	options.Size = uint32(unsafe.Sizeof(options))
 	proc := "GetOpenFileNameW"

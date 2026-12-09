@@ -237,3 +237,19 @@ func TestNoHanText(t *testing.T) {
 		}
 	}
 }
+
+func TestWithExtension(t *testing.T) {
+	for _, c := range []struct{ path, ext, want string }{
+		{"", ".docx", ""},
+		{`C:\Users\a\test`, ".docx", `C:\Users\a\test.docx`},
+		{"/home/a/2", ".docx", "/home/a/2.docx"},
+		{"/home/a/test.docx", ".docx", "/home/a/test.docx"},
+		{"/home/a/notes.txt", ".docx", "/home/a/notes.txt"},
+		{"/home/a/key", ".key", "/home/a/key.key"},
+		{"/home/a/file", "", "/home/a/file"},
+	} {
+		if got := withExtension(c.path, c.ext); got != c.want {
+			t.Errorf("withExtension(%q, %q) = %q, want %q", c.path, c.ext, got, c.want)
+		}
+	}
+}
