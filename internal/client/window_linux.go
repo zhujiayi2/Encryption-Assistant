@@ -3,11 +3,15 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"html"
 	"net/url"
+	"os"
+	"path/filepath"
 	"runtime"
 	"unsafe"
 
@@ -168,6 +172,25 @@ func bind(lib uintptr, list []binding) error {
 	return nil
 }
 
+//go:embed icon.png
+var iconPNG []byte
+
+// iconPath writes the app icon to the user's cache folder for GTK to load.
+func iconPath() string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	path := filepath.Join(dir, "encryption-assistant", "icon.png")
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, iconPNG) {
+		return path
+	}
+	if os.MkdirAll(filepath.Dir(path), 0o700) != nil || os.WriteFile(path, iconPNG, 0o600) != nil {
+		return ""
+	}
+	return path
+}
+
 func runWindow(app *workflow) error {
 	lib, err := purego.Dlopen("libgtk-3.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {
@@ -186,6 +209,7 @@ func runWindow(app *workflow) error {
 		screen      func() uintptr
 		addProvider func(uintptr, uintptr, uint32)
 		iconName    func(uintptr, string)
+		iconFile    func(string, uintptr) int32
 	)
 	w := &gtkWindow{app: app, lib: lib}
 	list := append(w.gtk.bindings(),
@@ -196,6 +220,7 @@ func runWindow(app *workflow) error {
 		binding{"gdk_screen_get_default", &screen},
 		binding{"gtk_style_context_add_provider_for_screen", &addProvider},
 		binding{"gtk_window_set_icon_name", &iconName},
+		binding{"gtk_window_set_default_icon_from_file", &iconFile},
 	)
 	if err := bind(lib, list); err != nil {
 		return err
@@ -210,7 +235,11 @@ func runWindow(app *workflow) error {
 
 	w.window = windowNew(0)
 	g.windowTitle(w.window, appTitle)
-	iconName(w.window, "dialog-password")
+	// Use the icon built into the program, so it also shows when the app
+	// was not installed from the .deb package.
+	if path := iconPath(); path == "" || iconFile(path, 0) == 0 {
+		iconName(w.window, "encryption-assistant")
+	}
 	windowSize(w.window, 600, 0)
 	position(w.window, 1)
 	w.class(w.window, "ea-window")
