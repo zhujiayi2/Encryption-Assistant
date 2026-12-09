@@ -3,6 +3,7 @@ package container
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"slices"
@@ -100,5 +101,45 @@ func TestRejectLegacyV1(t *testing.T) {
 	var output bytes.Buffer
 	if err := Decrypt(&output, bytes.NewReader(encrypted), Key{1}); !errors.Is(err, ErrInvalid) || output.Len() != 0 {
 		t.Fatalf("legacy file was not rejected cleanly: %v", err)
+	}
+}
+
+func FuzzVerify(f *testing.F) {
+	key := Key{42}
+	var seed bytes.Buffer
+	if err := Encrypt(&seed, bytes.NewBufferString("seed"), 4, key); err != nil {
+		f.Fatal(err)
+	}
+	f.Add(seed.Bytes())
+	f.Add([]byte{})
+	f.Add([]byte("EAFENC2\n"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 2*ChunkSize {
+			t.Skip()
+		}
+		err := Verify(bytes.NewReader(data), key)
+		if err != nil && !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrEnvelopeKey) {
+			t.Fatalf("unexpected format error: %v", err)
+		}
+	})
+}
+
+func TestV2KnownAnswer(t *testing.T) {
+	archive, err := hex.DecodeString("454146454e43320a101112131415161718191a1b1c1d1e1f1c00000000000000e6beae79281bb9edcd5fb6c340198a0ba89b6e9bbea2d6ef7ddb0c9f19588ebac5569c121b1a04a554f54855")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var key Key
+	for i := range key {
+		key[i] = byte(i)
+	}
+	plain := []byte("Encryption Assistant EAF v2\x00")
+	var got bytes.Buffer
+	if err := process(&got, bytes.NewReader(plain), [headerSize]byte(archive[:headerSize]), uint64(len(plain)), key, true); err != nil || !bytes.Equal(got.Bytes(), archive[headerSize:]) {
+		t.Fatalf("encryption differs from independent vector: %v", err)
+	}
+	got.Reset()
+	if err := Decrypt(&got, bytes.NewReader(archive), key); err != nil || !bytes.Equal(got.Bytes(), plain) {
+		t.Fatalf("could not decrypt independent vector: %v", err)
 	}
 }

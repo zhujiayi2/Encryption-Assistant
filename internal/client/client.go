@@ -1,6 +1,9 @@
 package client
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -8,20 +11,36 @@ import (
 
 const title = "文件加密助手"
 
-var buttons = [...]string{"选择密钥", "生成密钥", "加密文件", "解密文件"}
+var buttons = [...]string{"选择密钥", "生成密钥", "加密文件", "解密文件", "取消操作"}
+
+const cancelButton = len(buttons) - 1
 
 type window interface {
 	pick(title string) string
 	save(title, name string) string
 	status(text string)
+	secret(title string) ([]byte, error)
 	enableControls(enabled bool)
 }
 
 type workflow struct {
 	window
-	run  func([]string) error
-	key  string
-	done chan result
+	run      func(context.Context, []string, func(int), func(string) ([]byte, error)) error
+	key      string
+	done     chan result
+	cancel   context.CancelFunc
+	progress chan int
+	prompts  chan promptRequest
+}
+
+type promptRequest struct {
+	text  string
+	reply chan promptResult
+}
+
+type promptResult struct {
+	value []byte
+	err   error
 }
 
 type result struct {
@@ -29,7 +48,7 @@ type result struct {
 	err error
 }
 
-func Run(run func([]string) error) error {
+func Run(run func(context.Context, []string, func(int), func(string) ([]byte, error)) error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	return runWindow(&workflow{run: run})
@@ -37,6 +56,12 @@ func Run(run func([]string) error) error {
 
 func (app *workflow) action(index int) {
 	if app.done != nil {
+		if index == cancelButton && app.cancel != nil {
+			app.cancel()
+			app.cancel = nil
+			app.progress = nil
+			app.status("正在取消…")
+		}
 		return
 	}
 	switch index {
@@ -47,7 +72,7 @@ func (app *workflow) action(index int) {
 		}
 	case 1:
 		if key := app.save("保存新密钥", "encryption-assistant.key"); key != "" {
-			app.start([]string{"keygen", "-out", key}, key)
+			app.start([]string{"keygen", "-protect", "-out", key}, key)
 		}
 	case 2, 3:
 		if app.key == "" {
@@ -76,9 +101,30 @@ func (app *workflow) start(args []string, key string) {
 	app.status("正在处理文件…")
 	app.enableControls(false)
 	done := make(chan result, 1)
-	app.done = done
+	progress := make(chan int, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	prompts := make(chan promptRequest)
+	app.prompts = prompts
+	app.done, app.progress, app.cancel = done, progress, cancel
 	go func() {
-		done <- result{key, app.run(args)}
+		defer cancel()
+		err := app.run(ctx, args, func(percent int) {
+			select {
+			case <-progress:
+			default:
+			}
+			progress <- percent
+		}, func(text string) ([]byte, error) {
+			reply := make(chan promptResult)
+			select {
+			case prompts <- promptRequest{text, reply}:
+				result := <-reply
+				return result.value, result.err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+		done <- result{key, err}
 	}()
 }
 
@@ -87,10 +133,22 @@ func (app *workflow) poll() {
 		return
 	}
 	select {
+	case request := <-app.prompts:
+		text := map[string]string{
+			"Key passphrase: ":        "输入密钥口令",
+			"New key passphrase: ":    "设置密钥口令",
+			"Repeat key passphrase: ": "再次输入密钥口令",
+		}[request.text]
+		secret, err := app.secret(text)
+		request.reply <- promptResult{secret, err}
+	case percent := <-app.progress:
+		app.status(fmt.Sprintf("正在处理文件… %d%%", percent))
 	case result := <-app.done:
-		app.done = nil
+		app.done, app.progress, app.cancel, app.prompts = nil, nil, nil, nil
 		app.enableControls(true)
 		switch {
+		case errors.Is(result.err, context.Canceled):
+			app.status("操作已取消。")
 		case result.err != nil:
 			app.status("操作失败：" + result.err.Error())
 		case result.key != "":

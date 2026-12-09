@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"fmt"
 	"syscall"
 	"unsafe"
@@ -52,14 +53,14 @@ type openFileName struct {
 type winWindow struct {
 	handle, label uintptr
 	controls      []uintptr
+	promptProc    uintptr
+	promptHandler func(uintptr, uint32, uintptr, uintptr) uintptr
 }
 
 func wide(text string) *uint16 {
 	value, _ := syscall.UTF16PtrFromString(text)
 	return value
 }
-
-func ptr[T any](p *T) uintptr { return uintptr(unsafe.Pointer(p)) }
 
 func runWindow(app *workflow) error {
 	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
@@ -89,12 +90,12 @@ func runWindow(app *workflow) error {
 	})
 	class := winClass{Proc: callback, Instance: instance, Cursor: cursor, Background: 16, ClassName: wide("EncryptionAssistantWindow")}
 	class.Size = uint32(unsafe.Sizeof(class))
-	if atom, _, err := user.NewProc("RegisterClassExW").Call(ptr(&class)); atom == 0 {
+	if atom, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
 		return fmt.Errorf("注册窗口失败: %w", err)
 	}
 	create := user.NewProc("CreateWindowExW")
-	handle, _, err := create.Call(0, ptr(class.ClassName), ptr(wide(title)), 0x00CA0000,
-		0x80000000, 0x80000000, 540, 332, 0, 0, instance, 0)
+	handle, _, err := create.Call(0, uintptr(unsafe.Pointer(class.ClassName)), uintptr(unsafe.Pointer(wide(title))), 0x00CA0000,
+		0x80000000, 0x80000000, 540, 374, 0, 0, instance, 0)
 	if handle == 0 {
 		return fmt.Errorf("创建窗口失败: %w", err)
 	}
@@ -102,7 +103,7 @@ func runWindow(app *workflow) error {
 	app.window = w
 	font, _, _ := syscall.NewLazyDLL("gdi32.dll").NewProc("GetStockObject").Call(17)
 	add := func(kind, text string, y, height, style, id uintptr) uintptr {
-		control, _, _ := create.Call(0, ptr(wide(kind)), ptr(wide(text)), 0x50000000|style,
+		control, _, _ := create.Call(0, uintptr(unsafe.Pointer(wide(kind))), uintptr(unsafe.Pointer(wide(text))), 0x50000000|style,
 			24, y, 475, height, handle, id, instance, 0)
 		user.NewProc("SendMessageW").Call(control, 0x0030, font, 1)
 		return control
@@ -111,7 +112,8 @@ func runWindow(app *workflow) error {
 	for i, name := range buttons {
 		w.controls = append(w.controls, add("BUTTON", name, uintptr(53+i*42), 34, 0x10000, uintptr(100+i)))
 	}
-	w.label = add("STATIC", "请选择或生成密钥。", 228, 55, 0, 0)
+	w.label = add("STATIC", "请选择或生成密钥。", 270, 55, 0, 0)
+	w.enableControls(true)
 	user.NewProc("SetTimer").Call(handle, 1, 70, 0)
 	user.NewProc("ShowWindow").Call(handle, 5)
 	var message winMessage
@@ -119,15 +121,15 @@ func runWindow(app *workflow) error {
 	translate := user.NewProc("TranslateMessage")
 	dispatch := user.NewProc("DispatchMessageW")
 	for {
-		result, _, err := getMessage.Call(ptr(&message), 0, 0, 0)
+		result, _, err := getMessage.Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0)
 		switch int32(result) {
 		case 0:
 			return nil
 		case -1:
 			return fmt.Errorf("消息循环失败: %w", err)
 		}
-		translate.Call(ptr(&message))
-		dispatch.Call(ptr(&message))
+		translate.Call(uintptr(unsafe.Pointer(&message)))
+		dispatch.Call(uintptr(unsafe.Pointer(&message)))
 	}
 }
 
@@ -146,7 +148,7 @@ func (w *winWindow) choose(title, name string, save bool) string {
 	} else {
 		options.Flags |= 0x1000
 	}
-	if ok, _, _ := dialogs.NewProc(proc).Call(ptr(&options)); ok == 0 {
+	if ok, _, _ := dialogs.NewProc(proc).Call(uintptr(unsafe.Pointer(&options))); ok == 0 {
 		return ""
 	}
 	return syscall.UTF16ToString(buffer)
@@ -155,14 +157,121 @@ func (w *winWindow) choose(title, name string, save bool) string {
 func (w *winWindow) pick(title string) string       { return w.choose(title, "", false) }
 func (w *winWindow) save(title, name string) string { return w.choose(title, name, true) }
 func (w *winWindow) status(text string) {
-	user.NewProc("SetWindowTextW").Call(w.label, ptr(wide(text)))
+	user.NewProc("SetWindowTextW").Call(w.label, uintptr(unsafe.Pointer(wide(text))))
 }
 func (w *winWindow) enableControls(enabled bool) {
-	var value uintptr
-	if enabled {
-		value = 1
-	}
-	for _, control := range w.controls {
+	for index, control := range w.controls {
+		var value uintptr
+		if enabled != (index == cancelButton) {
+			value = 1
+		}
 		user.NewProc("EnableWindow").Call(control, value)
 	}
+}
+
+func (w *winWindow) secret(title string) ([]byte, error) {
+	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
+	className := wide("EncryptionAssistantPassphrase")
+	var accepted, finished bool
+	var edit uintptr
+	var secret []byte
+	defWindow := user.NewProc("DefWindowProcW")
+	destroy := user.NewProc("DestroyWindow")
+	if w.promptProc == 0 {
+		w.promptProc = syscall.NewCallback(func(handle uintptr, msg uint32, wp, lp uintptr) uintptr {
+			if w.promptHandler != nil {
+				return w.promptHandler(handle, msg, wp, lp)
+			}
+			result, _, _ := defWindow.Call(handle, uintptr(msg), wp, lp)
+			return result
+		})
+	}
+	w.promptHandler = func(handle uintptr, msg uint32, wp, lp uintptr) uintptr {
+		switch msg {
+		case 0x0111: // WM_COMMAND
+			switch wp & 0xffff {
+			case 1:
+				getLength := user.NewProc("GetWindowTextLengthW")
+				length, _, _ := getLength.Call(edit)
+				if length > 1024 {
+					return 0
+				}
+				value := make([]uint16, length+1)
+				user.NewProc("GetWindowTextW").Call(edit, uintptr(unsafe.Pointer(&value[0])), length+1)
+				secret = []byte(syscall.UTF16ToString(value))
+				clear(value)
+				user.NewProc("SetWindowTextW").Call(edit, uintptr(unsafe.Pointer(wide(""))))
+				accepted = true
+				destroy.Call(handle)
+				return 0
+			case 2:
+				destroy.Call(handle)
+				return 0
+			}
+		case 0x0002: // WM_DESTROY
+			finished = true
+			return 0
+		}
+		result, _, _ := defWindow.Call(handle, uintptr(msg), wp, lp)
+		return result
+	}
+	defer func() { w.promptHandler = nil }()
+	class := winClass{Proc: w.promptProc, Instance: instance, Background: 16, ClassName: className}
+	class.Size = uint32(unsafe.Sizeof(class))
+	if atom, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
+		return nil, fmt.Errorf("注册口令窗口失败: %w", err)
+	}
+	defer user.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(className)), instance)
+	create := user.NewProc("CreateWindowExW")
+	dialog, _, err := create.Call(0x00010000, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(wide(title))),
+		0x00C80000, 0x80000000, 0x80000000, 410, 145, w.handle, 0, instance, 0)
+	if dialog == 0 {
+		return nil, fmt.Errorf("创建口令窗口失败: %w", err)
+	}
+	defer func() {
+		if !finished {
+			destroy.Call(dialog)
+		}
+	}()
+	edit, _, err = create.Call(0x200, uintptr(unsafe.Pointer(wide("EDIT"))), 0,
+		0x500100A0, 18, 14, 357, 26, dialog, 10, instance, 0)
+	if edit == 0 {
+		return nil, fmt.Errorf("无法创建口令输入框: %w", err)
+	}
+	user.NewProc("SendMessageW").Call(edit, 0x00C5, 1024, 0)
+	for i, label := range []string{"确定", "取消"} {
+		create.Call(0, uintptr(unsafe.Pointer(wide("BUTTON"))), uintptr(unsafe.Pointer(wide(label))),
+			0x50010000|uintptr(1-i), uintptr(182+i*99), 56, 94, 29, dialog, uintptr(i+1), instance, 0)
+	}
+	enable := user.NewProc("EnableWindow")
+	enable.Call(w.handle, 0)
+	defer func() {
+		enable.Call(w.handle, 1)
+		user.NewProc("SetActiveWindow").Call(w.handle)
+	}()
+	user.NewProc("ShowWindow").Call(dialog, 5)
+	user.NewProc("SetFocus").Call(edit)
+	getMessage := user.NewProc("GetMessageW")
+	dialogMessage := user.NewProc("IsDialogMessageW")
+	translate := user.NewProc("TranslateMessage")
+	dispatch := user.NewProc("DispatchMessageW")
+	var message winMessage
+	for !finished {
+		result, _, err := getMessage.Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0)
+		switch int32(result) {
+		case 0:
+			user.NewProc("PostQuitMessage").Call(message.WParam)
+			return nil, context.Canceled
+		case -1:
+			return nil, fmt.Errorf("口令消息循环失败: %w", err)
+		}
+		if handled, _, _ := dialogMessage.Call(dialog, uintptr(unsafe.Pointer(&message))); handled == 0 {
+			translate.Call(uintptr(unsafe.Pointer(&message)))
+			dispatch.Call(uintptr(unsafe.Pointer(&message)))
+		}
+	}
+	if !accepted {
+		return nil, context.Canceled
+	}
+	return secret, nil
 }

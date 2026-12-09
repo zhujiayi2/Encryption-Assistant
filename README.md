@@ -1,32 +1,46 @@
-# 文件加密助手 0.2.1
+# Encryption Assistant · 文件加密助手
 
-离线桌面客户端和命令行工具，可处理任意二进制文件。ZIP、7z、RAR 等压缩包按原样加密，无需解包。
+离线文件加密、解密与完整性验证。原生图形界面与命令行使用 EAF v2 文件格式。桌面文件操作支持进度显示和取消。
 
-新文件采用 Go 标准库的 AES-256-GCM 和系统随机生成的 256 位密钥。客户端使用 EAF v2 文件格式。
+| 平台 | 架构 | 发布格式 |
+|---|---|---|
+| Windows | x86-64、ARM64 | ZIP，图形界面与命令行 |
+| macOS 13+ | Intel、Apple Silicon | ZIP，应用包与命令行 |
+| Linux | x86-64、ARM64 | ZIP、DEB，GTK 3 图形界面与命令行 |
+| Linux | LoongArch64 | ZIP，仅命令行 |
 
-## 桌面客户端
-
-1. Windows 运行 `Encryption Assistant.exe`。Linux 运行 `encryption-assistant`，需要桌面会话和系统 GTK 3 运行库。macOS 双击 `Encryption Assistant.app`，选择与芯片匹配的包。
-2. 选择或生成密钥，点击加密或解密，选择输入文件和结果位置。成功后会在窗口中显示结果。
-3. 保管好密钥文件。遗失密钥将无法通过本工具恢复文件。
-
-客户端在自身进程中处理文件，使用系统原生窗口和文件选择器。运行时无需浏览器、服务器或互联网。Windows 和 macOS 包未使用发布者证书签名，macOS 包未公证。系统可能提示确认来源，组织管理策略也可能限制运行。
+[发行版本](https://github.com/zhujiayi2/Encryption-Assistant/releases) · [版本记录](CHANGELOG.md) · [审计整改](AUDIT-REMEDIATION.md) · [测试向量](FORMAT-VECTORS.md)
 
 ## 命令行
 
 ```sh
-encryption-assistant keygen -out example.key
-encryption-assistant encrypt -key example.key -in report.zip -out report.zip.eaf
-encryption-assistant decrypt -key example.key -in report.zip.eaf -out report-restored.zip
+encryption-assistant keygen -protect -out archive.key
+encryption-assistant encrypt -key archive.key -in report.zip -out report.zip.eaf
+encryption-assistant verify -key archive.key -in report.zip.eaf
+encryption-assistant decrypt -key archive.key -in report.zip.eaf -out report-restored.zip
 ```
 
-根据平台使用 `./encryption-assistant` 或 `.\encryption-assistant.exe`。命令行需要目标目录支持硬链接（如 NTFS、ext4）。图形界面也使用同一路径发布结果。命令行保留原文件并拒绝覆盖已有目标，只有所有数据通过检查才发布结果。
+| 命令 | 用途 |
+|---|---|
+| `ui` | 启动原生桌面界面 |
+| `keygen` | 生成随机 256 位密钥。使用 `-protect` 启用口令保护 |
+| `keyprotect` | 将既有密钥重新封装到新的受口令保护的密钥文件 |
+| `encrypt` | 加密普通文件或压缩包 |
+| `encrypt-envelope` | 使用每文件独立数据密钥的加密封装预览，支持 `-pad` 隐藏精确长度 |
+| `encrypt-dir` | 将文件夹流式封装为 TAR 后加密 |
+| `encrypt-batch` / `decrypt-batch` | 将多个文件依次写入指定目录，保留已完成的结果 |
+| `verify` | 验证完整密文，不写出明文 |
+| `decrypt` | 完整认证后解密并保存到新文件 |
 
-两种入口都使用临时文件存放尚未发布的结果。解密的临时文件可能包含明文，进程被强制终止时可能残留。两个入口均使用输出目录。请在自己信任且有足够磁盘空间的机器上运行。文件长度、处理时的系统活动及下载文件名可能对本机软件可见。
+## 安全设计
 
-## 构建与平台
+- **文件加密** · AES-256-GCM，HKDF-SHA-256，1 MiB 分块，文件头和序号参与认证。
+- **密钥文件** · 支持随机原始密钥及 Argon2id 口令封装。受保护密钥通过桌面口令窗口或交互式终端解锁。桌面默认生成受保护密钥。
+- **输出发布** · 验证后发布，不覆盖现有文件。原生发布不可用时采用独占创建和复制。Linux 优先使用匿名暂存。
+- **容器开销** · 32 字节文件头，每块 16 字节认证标签。EAF v2 文件头记录原始长度；封装预览的填充模式公开长度区间。
+- **威胁模型** · 保护缺少密钥的一方无法读取或修改的静态密文。密钥、解密后的数据及原始终端均需单独保护。强制退出可能留下命名暂存文件。
 
-需要 Go 1.26、Python 3.11 或以上及 Bash。原生接口通过固定版本的 purego 调用。
+## 构建
 
 ```sh
 go test ./...
@@ -34,12 +48,8 @@ go build -o encryption-assistant .
 bash scripts/package.sh
 ```
 
-发布脚本生成 Windows x86-64、Linux x86-64、macOS Intel x86-64、macOS Apple Silicon arm64、源码 ZIP 和 SHA-256 清单。银河麒麟 V10 x86-64 使用 Linux 包，兼容性仍取决于目标机的 GTK 3 和系统运行环境。macOS 包中同时提供独立的命令行二进制。
+构建依赖 Go 1.27.5、Python 3.11 和 Bash。Debian 安装包需 `dpkg-deb`。制品包含 SHA-256 校验清单、CycloneDX SBOM 和许可证声明。Linux 图形界面需 GTK 3。
 
-## EAF v2 文件格式
+## 许可证
 
-- 固定 32 字节文件头，包含 8 字节标记 `EAFENC2\n`、16 字节随机盐和 8 字节小端原始长度。
-- 从 32 字节随机主密钥和文件盐提取 HKDF-SHA-256 根密钥。用 ASCII 标签 `EAF2 AES-256-GCM` 和小端 64 位块序号扩展每块的 AES 密钥。
-- 每块最多 1 MiB，AES-256-GCM 使用四字节零加小端 64 位块序号组成的 nonce。附加认证数据为完整文件头和块序号。每块密文后包含 16 字节认证标签，空文件也有一个认证标签。
-- 额外体积为 32 字节文件头加每块 16 字节。0–1 MiB 增加 48 字节，100 MiB 增加 1,632 字节。
-- 安全性依赖密钥保管和终端安全。加密文件保留原始长度，已解密的输出对有权限访问它的本机软件可见。
+[Apache-2.0](LICENSE) · [第三方声明](NOTICE)

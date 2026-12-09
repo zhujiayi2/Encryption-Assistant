@@ -31,17 +31,6 @@ func NewKey() (Key, error) {
 	return key, err
 }
 
-func ReadKey(r io.Reader) (Key, error) {
-	var key Key
-	if _, err := io.ReadFull(r, key[:]); err != nil {
-		return Key{}, errors.New("key file must contain exactly 32 bytes")
-	}
-	if err := requireEOF(r); err != nil {
-		return Key{}, errors.New("key file must contain exactly 32 bytes")
-	}
-	return key, nil
-}
-
 func requireEOF(r io.Reader) error {
 	var extra [1]byte
 	_, err := io.ReadFull(r, extra[:])
@@ -73,8 +62,27 @@ func Encrypt(dst io.Writer, src io.Reader, size int64, key Key) error {
 // Decrypt writes authenticated chunks to dst. Callers must stage dst and expose
 // it only after success, since a later chunk or trailing data may be invalid.
 func Decrypt(dst io.Writer, src io.Reader, key Key) error {
+	defer clear(key[:])
 	var header [headerSize]byte
-	if _, err := io.ReadFull(src, header[:]); err != nil || string(header[:8]) != magic {
+	if _, err := io.ReadFull(src, header[:8]); err != nil {
+		return ErrInvalid
+	}
+	switch string(header[:8]) {
+	case envelopeMagic:
+		return decryptEnvelope(dst, src, header[:8], key)
+	case magic:
+		if _, err := io.ReadFull(src, header[8:]); err != nil {
+			return ErrInvalid
+		}
+	default:
+		return ErrInvalid
+	}
+	return decryptV2(dst, src, header, key)
+}
+
+func decryptV2(dst io.Writer, src io.Reader, header [headerSize]byte, key Key) error {
+	defer clear(key[:])
+	if string(header[:8]) != magic {
 		return ErrInvalid
 	}
 	size := binary.LittleEndian.Uint64(header[24:])
@@ -84,14 +92,22 @@ func Decrypt(dst io.Writer, src io.Reader, key Key) error {
 	return process(dst, src, header, size, key, false)
 }
 
+// Verify authenticates the complete container without writing plaintext.
+func Verify(src io.Reader, key Key) error {
+	return Decrypt(io.Discard, src, key)
+}
+
 // Each chunk gets its own AES key. The file salt separates files and the
 // chunk index separates keys and nonces within the file.
 func process(dst io.Writer, src io.Reader, header [headerSize]byte, size uint64, key Key, encrypt bool) error {
+	defer clear(key[:])
 	root, err := hkdf.Extract(sha256.New, key[:], header[8:24])
 	if err != nil {
 		return err
 	}
+	defer clear(root)
 	buffer := make([]byte, min(size, ChunkSize)+tagSize)
+	defer clear(buffer)
 	var aad [headerSize + 8]byte
 	copy(aad[:], header[:])
 	var nonce [12]byte
@@ -103,6 +119,7 @@ func process(dst io.Writer, src io.Reader, header [headerSize]byte, size uint64,
 			return err
 		}
 		block, err := aes.NewCipher(chunkKey)
+		clear(chunkKey)
 		if err != nil {
 			return err
 		}

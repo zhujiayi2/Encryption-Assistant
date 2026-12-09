@@ -1,0 +1,9 @@
+Encryption Assistant
+Project code is licensed under the Apache License, Version 2.0.
+
+This distribution includes the following third-party software:
+- purego, Copyright The Ebitengine Authors (Apache-2.0).
+- golang.org/x/sys, golang.org/x/crypto, and golang.org/x/term, Copyright The Go Authors (BSD-3-Clause).
+- Go runtime and standard library, Copyright The Go Authors (BSD-3-Clause).
+
+Full applicable notices and license texts are in the licenses directory.

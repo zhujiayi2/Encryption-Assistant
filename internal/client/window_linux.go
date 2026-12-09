@@ -1,6 +1,9 @@
+//go:build !loong64
+
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"unsafe"
@@ -10,6 +13,7 @@ import (
 
 type gtkWindow struct {
 	window, label uintptr
+	lib           uintptr
 	controls      []uintptr
 	nativeNew     func(string, uintptr, int32, string, string) uintptr
 	nativeRun     func(uintptr) int32
@@ -42,7 +46,7 @@ func runWindow(app *workflow) error {
 	var timeout func(uint32, uintptr, uintptr) uint32
 	var show func(uintptr)
 	var mainLoop, quit func()
-	w := &gtkWindow{}
+	w := &gtkWindow{lib: lib}
 	for _, binding := range []struct {
 		name     string
 		function any
@@ -70,7 +74,7 @@ func runWindow(app *workflow) error {
 	}
 	w.window = windowNew(0)
 	windowTitle(w.window, title)
-	windowSize(w.window, 500, 260)
+	windowSize(w.window, 500, 340)
 	box := boxNew(1, 12)
 	border(box, 22)
 	containerAdd(w.window, box)
@@ -88,6 +92,7 @@ func runWindow(app *workflow) error {
 	wrap(w.label, 1)
 	pack(box, w.label, 1, 1, 0)
 	app.window = w
+	w.enableControls(true)
 	connect(w.window, "delete-event", purego.NewCallback(func(_, _, _ uintptr) int32 {
 		if app.done != nil {
 			return 1
@@ -130,11 +135,64 @@ func (w *gtkWindow) pick(title string) string       { return w.choose(title, "",
 func (w *gtkWindow) save(title, name string) string { return w.choose(title, name, 1) }
 func (w *gtkWindow) status(text string)             { w.setLabel(w.label, text) }
 func (w *gtkWindow) enableControls(enabled bool) {
-	for _, control := range w.controls {
+	for index, control := range w.controls {
 		var value int32
-		if enabled {
+		if enabled != (index == cancelButton) {
 			value = 1
 		}
 		w.setSensitive(control, value)
 	}
+}
+
+func (w *gtkWindow) secret(title string) ([]byte, error) {
+	var dialogNew, entryNew func() uintptr
+	var label func(uintptr, string)
+	var transient func(uintptr, uintptr)
+	var modal, visibility, activatesDefault, defaultResponse func(uintptr, int32)
+	var addButton func(uintptr, string, int32) uintptr
+	var content func(uintptr) uintptr
+	var add func(uintptr, uintptr)
+	var run func(uintptr) int32
+	var show, destroy, focus func(uintptr)
+	var text func(uintptr) *byte
+	var setText func(uintptr, string)
+	for _, binding := range []struct {
+		name     string
+		function any
+	}{
+		{"gtk_dialog_new", &dialogNew}, {"gtk_entry_new", &entryNew}, {"gtk_window_set_title", &label},
+		{"gtk_window_set_transient_for", &transient}, {"gtk_window_set_modal", &modal},
+		{"gtk_entry_set_visibility", &visibility}, {"gtk_entry_set_activates_default", &activatesDefault},
+		{"gtk_dialog_set_default_response", &defaultResponse}, {"gtk_dialog_add_button", &addButton},
+		{"gtk_dialog_get_content_area", &content}, {"gtk_container_add", &add},
+		{"gtk_dialog_run", &run}, {"gtk_widget_show_all", &show}, {"gtk_widget_destroy", &destroy},
+		{"gtk_widget_grab_focus", &focus}, {"gtk_entry_get_text", &text}, {"gtk_entry_set_text", &setText},
+	} {
+		address, err := purego.Dlsym(w.lib, binding.name)
+		if err != nil {
+			return nil, err
+		}
+		purego.RegisterFunc(binding.function, address)
+	}
+	dialog := dialogNew()
+	defer destroy(dialog)
+	label(dialog, title)
+	transient(dialog, w.window)
+	modal(dialog, 1)
+	entry := entryNew()
+	visibility(entry, 0)
+	add(content(dialog), entry)
+	addButton(dialog, "确定", -5)
+	addButton(dialog, "取消", -6)
+	defaultResponse(dialog, -5)
+	activatesDefault(entry, 1)
+	show(dialog)
+	focus(entry)
+	if run(dialog) != -5 {
+		return nil, context.Canceled
+	}
+	value := text(entry)
+	secret := append([]byte(nil), unsafe.Slice(value, w.length(value))...)
+	setText(entry, "")
+	return secret, nil
 }

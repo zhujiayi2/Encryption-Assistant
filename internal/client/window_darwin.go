@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"runtime"
 
@@ -44,7 +45,7 @@ func runWindow(app *workflow) error {
 	application := send(class("NSApplication"), "sharedApplication")
 	send(application, "setActivationPolicy:", 0)
 	window := send(send(class("NSWindow"), "alloc"), "initWithContentRect:styleMask:backing:defer:",
-		rect{Size: dimensions{530, 320}}, uint64(7), uint64(2), false)
+		rect{Size: dimensions{530, 370}}, uint64(7), uint64(2), false)
 	if window == 0 {
 		return errors.New("无法创建 macOS 窗口")
 	}
@@ -76,6 +77,12 @@ func runWindow(app *workflow) error {
 		{Cmd: selector("windowShouldClose:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) bool {
 			return app.done == nil
 		}},
+		{Cmd: selector("applicationShouldTerminate:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) uint64 {
+			if app.done != nil {
+				return 0
+			}
+			return 1
+		}},
 		{Cmd: selector("windowWillClose:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
 			send(application, "terminate:", application)
 		}},
@@ -85,6 +92,15 @@ func runWindow(app *workflow) error {
 	}
 	target := send(objc.ID(targetClass), "new")
 	send(window, "setDelegate:", target)
+	send(application, "setDelegate:", target)
+	menu := send(class("NSMenu"), "new")
+	appItem := send(class("NSMenuItem"), "new")
+	appMenu := send(class("NSMenu"), "new")
+	quit := send(appMenu, "addItemWithTitle:action:keyEquivalent:", ns("退出文件加密助手"), selector("terminate:"), ns("q"))
+	send(quit, "setTarget:", application)
+	send(appItem, "setSubmenu:", appMenu)
+	send(menu, "addItem:", appItem)
+	send(application, "setMainMenu:", menu)
 	for index, name := range buttons {
 		button := send(class("NSButton"), "buttonWithTitle:target:action:", ns(name), target, selector("action:"))
 		send(button, "setTag:", index)
@@ -92,6 +108,7 @@ func runWindow(app *workflow) error {
 		send(stack, "addArrangedSubview:", button)
 	}
 	w.label = addLabel("请选择或生成密钥。")
+	w.enableControls(true)
 	send(class("NSTimer"), "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:",
 		float64(0.07), target, selector("tick:"), objc.ID(0), true)
 	send(window, "makeKeyAndOrderFront:", objc.ID(0))
@@ -126,7 +143,25 @@ func panelPath(panel objc.ID) string {
 
 func (w *macWindow) status(text string) { send(w.label, "setStringValue:", ns(text)) }
 func (w *macWindow) enableControls(enabled bool) {
-	for _, control := range w.controls {
-		send(control, "setEnabled:", enabled)
+	for index, control := range w.controls {
+		send(control, "setEnabled:", enabled != (index == cancelButton))
 	}
+}
+
+func (w *macWindow) secret(title string) ([]byte, error) {
+	alert := send(class("NSAlert"), "new")
+	defer send(alert, "release")
+	send(alert, "setMessageText:", ns(title))
+	send(alert, "addButtonWithTitle:", ns("确定"))
+	send(alert, "addButtonWithTitle:", ns("取消"))
+	field := send(send(class("NSSecureTextField"), "alloc"), "initWithFrame:", rect{Size: dimensions{300, 24}})
+	defer send(field, "release")
+	send(alert, "setAccessoryView:", field)
+	send(send(alert, "window"), "setInitialFirstResponder:", field)
+	if send(alert, "runModal") != 1000 {
+		return nil, context.Canceled
+	}
+	value := send(field, "stringValue")
+	defer send(field, "setStringValue:", ns(""))
+	return []byte(objc.Send[string](value, selector("UTF8String"))), nil
 }
