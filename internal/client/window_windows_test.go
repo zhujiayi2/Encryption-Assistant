@@ -149,7 +149,11 @@ func TestWindowsPassphraseDialogs(t *testing.T) {
 				user.NewProc("PostMessageW").Call(dialog, wmCommand, 2, 0)
 				return
 			}
-			procSend.Call(box, 0x000C, 0, uintptr(unsafe.Pointer(wide("plain")))) // WM_SETTEXT
+			// Type the name as keystrokes, replacing the suggested one.
+			procSend.Call(box, 0x00B1, 0, ^uintptr(0)) // EM_SETSEL: everything
+			for _, r := range "plain" {
+				procSend.Call(box, 0x0102, uintptr(r), 0) // WM_CHAR
+			}
 			user.NewProc("PostMessageW").Call(dialog, wmCommand, 1, 0)
 			saved <- nil
 			return
