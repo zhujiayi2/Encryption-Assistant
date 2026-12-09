@@ -32,7 +32,7 @@ These controls apply to this app only. Application execution policies on the ope
 
 1. Set `VERSION` and add a `CHANGELOG.md` entry, then merge into `main`.
 2. Make sure the repository secret `UPDATE_SIGNING_SEED` is set (see below).
-3. On GitHub, open **Actions → Publish versioned release → Run workflow**, choose `main`, enter the version tag (for example `v0.3.1`) and click **Run workflow**.
+3. On GitHub, open **Actions → Publish versioned release → Run workflow**, choose `main`, enter the version tag (for example `v0.3.2`) and click **Run workflow**.
 
 The workflow creates the tag from `main` if it does not exist, checks that it matches `VERSION`, runs the tests, builds and signs every package and publishes the release. Do not create the release or tag by hand first: if a release with that version already exists, the workflow stops and asks you to delete it.
 
