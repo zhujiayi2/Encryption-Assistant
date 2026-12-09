@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag (vMAJOR.MINOR.PATCH)
+        description: Version tag to publish (vMAJOR.MINOR.PATCH). Created from the chosen branch if it does not exist yet
         required: true
         type: string
 
@@ -23,6 +23,27 @@ jobs:
       - name: Validate tag syntax
         run: |
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+      - name: Refuse an existing release, create the tag if missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A release (even a draft) with this tag would be edited instead of
+          # the new one, leaving the new packages unpublished.
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::A release named $RELEASE_TAG already exists. Delete it on the Releases page (the tag can stay), then run this workflow again."
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Using the existing tag $RELEASE_TAG."
+            exit 0
+          fi
+          version=$(gh api "repos/$GITHUB_REPOSITORY/contents/VERSION?ref=$GITHUB_SHA" --jq .content | base64 -d | tr -d '[:space:]')
+          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+            echo "::error::VERSION on ${GITHUB_REF_NAME} is $version, so the tag must be v$version, not $RELEASE_TAG."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA" >/dev/null
+          echo "Created tag $RELEASE_TAG at $GITHUB_SHA on ${GITHUB_REF_NAME}."
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: refs/tags/${{ inputs.tag }}
