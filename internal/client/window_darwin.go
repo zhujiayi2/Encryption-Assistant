@@ -19,6 +19,8 @@ func init() {
 type macWindow struct {
 	app                                     *workflow
 	keyName, keyDetail, filesName, fileList objc.ID
+	fileTable, removeButton                 objc.ID
+	fileColumns                             [len(fileHeadings)]objc.ID
 	files                                   []fileRow
 	status, banner, progress                objc.ID
 	controls                                [buttonCount]objc.ID
@@ -168,9 +170,32 @@ func runWindow(app *workflow) error {
 	targetClass, err := objc.RegisterClass("EAWindowController", objc.GetClass("NSObject"), nil, nil, []objc.MethodDef{
 		{Cmd: selector("action:"), Fn: func(_ objc.ID, _ objc.SEL, sender objc.ID) {
 			index := int(send(sender, "tag"))
-			if index >= 0 && index < buttonCount {
+			if index == buttonCount {
+				app.removeItem(w.selectedFile())
+			} else if index >= 0 && index < buttonCount {
 				app.action(index)
 			}
+		}},
+		{Cmd: selector("numberOfRowsInTableView:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) int {
+			return len(w.files)
+		}},
+		{Cmd: selector("tableView:objectValueForTableColumn:row:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID, column objc.ID, row int) objc.ID {
+			for index, entry := range w.fileColumns {
+				if column == entry && row >= 0 && row < len(w.files) {
+					return ns(w.files[row].cells()[index])
+				}
+			}
+			return 0
+		}},
+		{Cmd: selector("tableViewSelectionDidChange:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+			w.updateRemove()
+		}},
+		{Cmd: selector("mouseEntered:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+			hover := send(colour("systemBlueColor"), "blendedColorWithFraction:ofColor:", 0.24, colour("blackColor"))
+			send(w.controls[buttonEncrypt], "setBezelColor:", hover)
+		}},
+		{Cmd: selector("mouseExited:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+			send(w.controls[buttonEncrypt], "setBezelColor:", colour("systemBlueColor"))
 		}},
 		{Cmd: selector("tick:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { app.poll() }},
 		{Cmd: selector("windowShouldClose:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) bool {
@@ -208,20 +233,25 @@ func runWindow(app *workflow) error {
 	body := systemFont(13, 0)
 	primary, secondary := colour("labelColor"), colour("secondaryLabelColor")
 	cardFill, cardBorder := colour("controlBackgroundColor"), colour("separatorColor")
-	icon := send(send(class("NSImageView"), "alloc"), "initWithFrame:", frame(24, 21, 38, 38))
+	icon := send(send(class("NSImageView"), "alloc"), "initWithFrame:", frame(24, 24, 38, 38))
 	symbol := send(class("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", ns("lock.shield.fill"), ns(""))
 	send(icon, "setImage:", symbol)
 	send(icon, "setContentTintColor:", colour("systemBlueColor"))
 	send(root, "addSubview:", icon)
 	send(icon, "release")
-	addLabel(root, appTitle, frame(72, 20, 584, 40), systemFont(25, 0.45), primary, false)
+	addLabel(root, appTitle, frame(72, 24, 584, 38), systemFont(25, 0.45), primary, false)
 
-	button := func(index int, x, y, w2, h float64) {
-		b := send(class("NSButton"), "buttonWithTitle:target:action:", ns(buttonLabels[index]), target, selector("action:"))
+	newButton := func(index int, label string, bounds rect) objc.ID {
+		b := send(class("NSButton"), "buttonWithTitle:target:action:", ns(label), target, selector("action:"))
 		send(b, "setTag:", index)
-		send(b, "setFrame:", frame(x, y, w2, h))
+		send(b, "setBezelStyle:", 1) // NSBezelStyleRounded
+		send(b, "setFont:", systemFont(14, 0.25))
+		send(b, "setFrame:", bounds)
 		send(root, "addSubview:", b)
-		w.controls[index] = b
+		return b
+	}
+	button := func(index int, x, y, w2, h float64) {
+		w.controls[index] = newButton(index, buttonLabels[index], frame(x, y, w2, h))
 	}
 	section := func(top, h float64, heading string) {
 		addBox(root, frame(24, top, 632, h), cardFill, cardBorder)
@@ -235,32 +265,59 @@ func runWindow(app *workflow) error {
 
 	section(190, 310, filesHeading)
 	w.filesName = addLabel(root, "", frame(44, 233, 230, 20), body, secondary, false)
-	button(buttonAddFiles, 291, 211, 109, 34)
-	button(buttonAddFolder, 408, 211, 120, 34)
-	button(buttonClear, 536, 211, 100, 34)
+	button(buttonAddFiles, 380, 211, 138, 34)
+	button(buttonAddFolder, 522, 211, 114, 34)
 	addBox(root, frame(44, 252, 592, 29), tint("systemBlueColor", 0.09), tint("systemBlueColor", 0.16))
 	addLabel(root, filesHint, frame(54, 258, 572, 18), systemFont(12, 0.1), colour("systemBlueColor"), false)
-	w.fileList = send(send(class("NSScrollView"), "alloc"), "initWithFrame:", frame(44, 288, 592, 192))
+	w.fileList = send(send(class("NSScrollView"), "alloc"), "initWithFrame:", frame(44, 288, 592, 155))
 	send(w.fileList, "setHasVerticalScroller:", true)
+	send(w.fileList, "setHasHorizontalScroller:", true)
+	send(w.fileList, "setScrollerStyle:", 0) // legacy scrollers remain visible when needed
 	send(w.fileList, "setAutohidesScrollers:", true)
 	send(w.fileList, "setBorderType:", 1)
 	send(w.fileList, "setBackgroundColor:", colour("textBackgroundColor"))
+	w.fileTable = send(send(class("NSTableView"), "alloc"), "initWithFrame:", frame(0, 0, 592, 155))
+	send(w.fileTable, "setColumnAutoresizingStyle:", 0)
+	send(w.fileTable, "setAllowsColumnReordering:", false)
+	send(w.fileTable, "setUsesAlternatingRowBackgroundColors:", true)
+	send(w.fileTable, "setRowHeight:", 23.0)
+	for i, title := range fileHeadings {
+		column := send(send(class("NSTableColumn"), "alloc"), "initWithIdentifier:", ns(title))
+		send(column, "setTitle:", ns(title))
+		send(send(column, "dataCell"), "setFont:", body)
+		send(w.fileTable, "addTableColumn:", column)
+		w.fileColumns[i] = column
+		send(column, "release")
+	}
+	send(w.fileTable, "setDataSource:", target)
+	send(w.fileTable, "setDelegate:", target)
+	send(w.fileList, "setDocumentView:", w.fileTable)
 	send(root, "addSubview:", w.fileList)
+	send(w.fileTable, "release")
 	send(w.fileList, "release")
+	button(buttonClear, 403, 451, 91, 32)
+	w.removeButton = newButton(buttonCount, "Remove selected", frame(498, 451, 138, 32))
 
-	button(buttonDecrypt, 350, 515, 140, 42)
-	button(buttonEncrypt, 502, 515, 154, 42)
-	send(w.controls[buttonEncrypt], "setKeyEquivalent:", ns("\r"))
+	button(buttonDecrypt, 408, 516, 116, 38)
+	button(buttonEncrypt, 532, 516, 124, 38)
+	encrypt := w.controls[buttonEncrypt]
+	send(encrypt, "setKeyEquivalent:", ns("\r"))
+	send(encrypt, "setFont:", systemFont(15, 0.35))
+	send(encrypt, "setBezelColor:", colour("systemBlueColor"))
+	tracking := send(send(class("NSTrackingArea"), "alloc"), "initWithRect:options:owner:userInfo:",
+		frame(0, 0, 0, 0), uint64(0x200|0x20|0x1), target, objc.ID(0))
+	send(encrypt, "addTrackingArea:", tracking)
+	send(tracking, "release")
 
 	w.banner = addBox(root, frame(24, 572, 632, 60), tint("systemBlueColor", 0.12), tint("systemBlueColor", 0.12))
-	w.status = addLabel(root, "", frame(40, 581, 474, 34), body, primary, true)
-	button(buttonCancel, 540, 582, 100, 32)
+	w.status = addLabel(root, "", frame(40, 582, 600, 40), systemFont(15, 0.15), primary, true)
+	button(buttonCancel, 550, 581, 90, 32)
 	w.progress = send(class("NSProgressIndicator"), "new")
 	send(w.progress, "setStyle:", 0)
 	send(w.progress, "setIndeterminate:", false)
 	send(w.progress, "setMinValue:", 0.0)
 	send(w.progress, "setMaxValue:", 100.0)
-	send(w.progress, "setFrame:", frame(40, 617, 474, 7))
+	send(w.progress, "setFrame:", frame(40, 616, 600, 7))
 	send(root, "addSubview:", w.progress)
 
 	app.window = w
@@ -273,28 +330,45 @@ func runWindow(app *workflow) error {
 	return nil
 }
 
+func (w *macWindow) selectedFile() int {
+	return objc.Send[int](w.fileTable, selector("selectedRow"))
+}
+
+func (w *macWindow) updateRemove() {
+	send(w.removeButton, "setEnabled:", !w.app.busy() && w.selectedFile() >= 0)
+}
+
 func (w *macWindow) renderFiles(files []fileRow) {
-	const rowHeight = 42.0
-	content := newView(570, float64(len(files))*rowHeight)
-	send(content, "registerForDraggedTypes:", send(class("NSArray"), "arrayWithObject:", ns("public.file-url")))
-	nameFont, pathFont := systemFont(13, 0.25), systemFont(11, 0)
-	primary, secondary := colour("labelColor"), colour("secondaryLabelColor")
-	for i, file := range files {
-		top := float64(i) * rowHeight
-		name := addLabel(content, file.name, frame(10, top+4, 550, 18), nameFont, primary, false)
-		path := addLabel(content, file.directory, frame(10, top+22, 550, 16), pathFont, secondary, false)
-		send(name, "setToolTip:", ns(file.name))
-		send(path, "setToolTip:", ns(file.directory))
-	}
-	send(w.fileList, "setDocumentView:", content)
-	send(content, "release")
+	selected := w.selectedFile()
 	w.files = slices.Clone(files)
+	widths := [...]float64{136, 80, 164, 124}
+	attributes := send(class("NSDictionary"), "dictionaryWithObject:forKey:", systemFont(13, 0), ns("NSFont"))
+	for _, file := range files {
+		for i, text := range file.cells() {
+			size := objc.Send[dimensions](ns(text), selector("sizeWithAttributes:"), attributes)
+			widths[i] = max(widths[i], size.Width+24)
+		}
+	}
+	for i, column := range w.fileColumns {
+		send(column, "setMaxWidth:", max(1000.0, widths[i]))
+		send(column, "setWidth:", widths[i])
+	}
+	send(w.fileTable, "reloadData")
+	if selected >= 0 && len(files) > 0 {
+		index := min(selected, len(files)-1)
+		indexes := send(class("NSIndexSet"), "indexSetWithIndex:", index)
+		send(w.fileTable, "selectRowIndexes:byExtendingSelection:", indexes, false)
+		send(w.fileTable, "scrollRowToVisible:", index)
+	}
 }
 
 func (w *macWindow) render(v view) {
 	send(w.keyName, "setStringValue:", ns(v.keyName))
 	send(w.keyDetail, "setStringValue:", ns(v.keyDetail))
 	send(w.filesName, "setStringValue:", ns(v.filesTitle))
+	if (len(w.files) == 0) != (len(v.files) == 0) {
+		send(w.controls[buttonAddFiles], "setTitle:", ns(v.addFilesLabel()))
+	}
 	if !slices.Equal(w.files, v.files) {
 		w.renderFiles(v.files)
 	}
@@ -320,6 +394,17 @@ func (w *macWindow) render(v view) {
 		send(control, "setEnabled:", v.enabled[index])
 	}
 	busy := v.progress >= 0
+	showStatus := v.status != "" || busy
+	width, available := 600.0, 52.0
+	if busy {
+		width, available = 490, 36
+	}
+	size := objc.Send[dimensions](send(w.status, "cell"), selector("cellSizeForBounds:"), frame(0, 0, width, available))
+	height := min(available, size.Height+2)
+	send(w.status, "setFrame:", frame(40, 576+(available-height)/2, width, height))
+	send(w.status, "setHidden:", !showStatus)
+	send(w.banner, "setHidden:", !showStatus)
+	w.updateRemove()
 	send(w.controls[buttonCancel], "setHidden:", !busy)
 	send(w.progress, "setHidden:", !busy)
 	if busy {

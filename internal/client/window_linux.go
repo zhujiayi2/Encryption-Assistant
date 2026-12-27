@@ -8,12 +8,12 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"html"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -30,17 +30,20 @@ const gtkCSS = `
 .ea-heading { font-weight: 700; font-size: 12pt; }
 .ea-name { font-weight: 700; }
 .ea-file-list { border: 1px solid #dce5f0; border-radius: 8px; background-color: #f8faff; }
-.ea-file-row { padding: 7px 10px; border-bottom: 1px solid #e2e9f3; }
-.ea-file-row:last-child { border-bottom: none; }
-.ea-window button { background: #ffffff; color: #23334b; border: 1px solid #cbd8ea; border-radius: 7px; box-shadow: none; text-shadow: none; }
+.ea-file-list treeview { font-size: 11pt; }
+.ea-file-list header button { border-radius: 0; }
+.ea-window button { background: #ffffff; color: #23334b; border: 1px solid #cbd8ea; border-radius: 9px; padding: 4px 11px; font-size: 11pt; font-weight: 600; box-shadow: none; text-shadow: none; }
 .ea-window button label { color: inherit; }
 .ea-window button:hover { background: #eaf2ff; }
 .ea-window button:disabled { background: #edf1f7; color: #526279; }
 .ea-window button.suggested-action { background: #2257cc; color: #ffffff; border-color: #2257cc; }
 .ea-window button.suggested-action:hover { background: #1845ae; }
 .ea-window button.suggested-action:disabled { background: #e0eaff; color: #4a5e83; border-color: #cbd8ea; }
-.ea-big { padding: 8px 26px; font-weight: 700; }
-.ea-status { border-radius: 8px; padding: 7px 12px; }
+.ea-window button.ea-big { padding: 6px 20px; font-size: 12pt; }
+.ea-status { border-radius: 9px; padding: 10px 13px; }
+.ea-message-text { font-size: 12pt; }
+.ea-success .ea-message-text { color: #166534; }
+.ea-error .ea-message-text { color: #991b1b; }
 .ea-guide { background-color: #e8effb; }
 .ea-busy { background-color: #e8eef7; }
 .ea-success { background-color: alpha(#2ec27e, 0.16); }
@@ -51,6 +54,8 @@ const gtkCSS = `
 .ea-warning { color: #c01c28; font-weight: 700; }
 `
 
+const gTypeString = 16 << 2 // G_TYPE_STRING
+
 var toneClasses = map[tone]string{toneGuide: "ea-guide", toneBusy: "ea-busy", toneSuccess: "ea-success", toneError: "ea-error"}
 
 type gtkWindow struct {
@@ -59,7 +64,8 @@ type gtkWindow struct {
 	lib    uintptr
 
 	keyName, keyDetail, filesName, fileList uintptr
-	listChildren                            []uintptr
+	fileStore, fileSelection, removeButton  uintptr
+	canRemove                               bool
 	files                                   []fileRow
 	status, statusBox, progress             uintptr
 	controls                                [buttonCount]uintptr
@@ -78,6 +84,30 @@ type gtkAPI struct {
 	scrollNew        func(uintptr, uintptr) uintptr
 	scrollPolicy     func(uintptr, int32, int32)
 	minContentHeight func(uintptr, int32)
+	overlayScrolling func(uintptr, int32)
+	storeNew         func(int32, *uintptr) uintptr
+	storeClear       func(uintptr)
+	storeAppend      func(uintptr, *gtkTreeIter)
+	storeSet         func(uintptr, *gtkTreeIter, int32, *gtkValue)
+	valueInit        func(*gtkValue, uintptr) uintptr
+	valueString      func(*gtkValue, string)
+	valueUnset       func(*gtkValue)
+	treeNew          func(uintptr) uintptr
+	treeSelection    func(uintptr) uintptr
+	treeColumnNew    func() uintptr
+	treeAppendColumn func(uintptr, uintptr) int32
+	columnTitle      func(uintptr, string)
+	columnSizing     func(uintptr, int32)
+	columnMinWidth   func(uintptr, int32)
+	columnPack       func(uintptr, uintptr, int32)
+	columnAttribute  func(uintptr, uintptr, string, int32)
+	cellTextNew      func() uintptr
+	selectedIter     func(uintptr, uintptr, *gtkTreeIter) int32
+	iterPath         func(uintptr, *gtkTreeIter) uintptr
+	pathIndices      func(uintptr) *int32
+	pathFree         func(uintptr)
+	pathNew          func(string) uintptr
+	treeCursor       func(uintptr, uintptr, uintptr, int32)
 	ellipsize        func(uintptr, int32)
 	tooltip          func(uintptr, string)
 
@@ -85,18 +115,18 @@ type gtkAPI struct {
 	pack                    func(uintptr, uintptr, int32, int32, uint32)
 	packEnd                 func(uintptr, uintptr, int32, int32, uint32)
 	labelNew                func(string) uintptr
-	setMarkup               func(uintptr, string)
 	setText                 func(uintptr, string)
 	wrap                    func(uintptr, int32)
 	xalign                  func(uintptr, float32)
 	maxWidth                func(uintptr, int32)
 	buttonNew               func(string) uintptr
+	buttonLabel             func(uintptr, string)
 	styleContext            func(uintptr) uintptr
 	addClass, removeClass   func(uintptr, string)
 	setSensitive            func(uintptr, int32)
 	setVisible              func(uintptr, int32)
 	noShowAll               func(uintptr, int32)
-	halign                  func(uintptr, int32)
+	halign, valign          func(uintptr, int32)
 	fraction                func(uintptr, float64)
 	progressNew             func() uintptr
 	containerAdd            func(uintptr, uintptr)
@@ -135,6 +165,16 @@ type gtkAPI struct {
 	marginTop, marginBottom func(uintptr, int32)
 }
 
+type gtkTreeIter struct {
+	stamp int32
+	data  [3]uintptr
+}
+
+type gtkValue struct {
+	kind uintptr
+	data [2]uint64
+}
+
 type gslist struct {
 	data unsafe.Pointer
 	next *gslist
@@ -146,16 +186,30 @@ func (g *gtkAPI) bindings() []binding {
 		{"gtk_scrolled_window_new", &g.scrollNew},
 		{"gtk_scrolled_window_set_policy", &g.scrollPolicy},
 		{"gtk_scrolled_window_set_min_content_height", &g.minContentHeight},
+		{"gtk_scrolled_window_set_overlay_scrolling", &g.overlayScrolling},
+		{"gtk_list_store_newv", &g.storeNew}, {"gtk_list_store_clear", &g.storeClear},
+		{"gtk_list_store_append", &g.storeAppend}, {"gtk_list_store_set_value", &g.storeSet},
+		{"g_value_init", &g.valueInit}, {"g_value_set_string", &g.valueString}, {"g_value_unset", &g.valueUnset},
+		{"gtk_tree_view_new_with_model", &g.treeNew}, {"gtk_tree_view_get_selection", &g.treeSelection},
+		{"gtk_tree_view_column_new", &g.treeColumnNew}, {"gtk_tree_view_append_column", &g.treeAppendColumn},
+		{"gtk_tree_view_column_set_title", &g.columnTitle}, {"gtk_tree_view_column_set_sizing", &g.columnSizing},
+		{"gtk_tree_view_column_set_min_width", &g.columnMinWidth}, {"gtk_tree_view_column_pack_start", &g.columnPack},
+		{"gtk_tree_view_column_add_attribute", &g.columnAttribute}, {"gtk_cell_renderer_text_new", &g.cellTextNew},
+		{"gtk_tree_selection_get_selected", &g.selectedIter}, {"gtk_tree_model_get_path", &g.iterPath},
+		{"gtk_tree_path_get_indices", &g.pathIndices}, {"gtk_tree_path_free", &g.pathFree},
+		{"gtk_tree_path_new_from_string", &g.pathNew}, {"gtk_tree_view_set_cursor", &g.treeCursor},
 		{"gtk_label_set_ellipsize", &g.ellipsize},
 		{"gtk_widget_set_tooltip_text", &g.tooltip},
 		{"gtk_box_new", &g.boxNew}, {"gtk_box_pack_start", &g.pack}, {"gtk_box_pack_end", &g.packEnd},
-		{"gtk_label_new", &g.labelNew}, {"gtk_label_set_markup", &g.setMarkup}, {"gtk_label_set_text", &g.setText},
+		{"gtk_label_new", &g.labelNew}, {"gtk_label_set_text", &g.setText},
 		{"gtk_label_set_line_wrap", &g.wrap}, {"gtk_label_set_xalign", &g.xalign},
 		{"gtk_label_set_max_width_chars", &g.maxWidth}, {"gtk_button_new_with_label", &g.buttonNew},
+		{"gtk_button_set_label", &g.buttonLabel},
 		{"gtk_widget_get_style_context", &g.styleContext}, {"gtk_style_context_add_class", &g.addClass},
 		{"gtk_style_context_remove_class", &g.removeClass}, {"gtk_widget_set_sensitive", &g.setSensitive},
 		{"gtk_widget_set_visible", &g.setVisible}, {"gtk_widget_set_no_show_all", &g.noShowAll},
-		{"gtk_widget_set_halign", &g.halign}, {"gtk_progress_bar_set_fraction", &g.fraction},
+		{"gtk_widget_set_halign", &g.halign}, {"gtk_widget_set_valign", &g.valign},
+		{"gtk_progress_bar_set_fraction", &g.fraction},
 		{"gtk_progress_bar_new", &g.progressNew}, {"gtk_container_add", &g.containerAdd},
 		{"gtk_container_set_border_width", &g.border}, {"g_signal_connect_data", &g.connect}, {"strlen", &g.length},
 		{"gtk_file_chooser_native_new", &g.nativeNew}, {"gtk_native_dialog_run", &g.nativeRun},
@@ -289,6 +343,7 @@ func runWindow(app *workflow) error {
 	header := g.boxNew(0, 12)
 	icon := g.imageFromIcon("changes-prevent-symbolic", 3)
 	w.class(icon, "ea-icon")
+	g.valign(icon, 3) // GTK_ALIGN_CENTER
 	g.pack(header, icon, 0, 0, 0)
 	g.pack(header, w.label(appTitle, "ea-title"), 0, 0, 0)
 	g.pack(root, header, 0, 0, 0)
@@ -336,16 +391,45 @@ func runWindow(app *workflow) error {
 	g.pack(filesRow, w.filesName, 1, 1, 0)
 	button(filesRow, buttonAddFiles)
 	button(filesRow, buttonAddFolder)
-	button(filesRow, buttonClear)
 	g.pack(filesCard, w.label(filesHint, "ea-hint"), 0, 0, 0)
 
 	scroll := g.scrollNew(0, 0)
 	g.minContentHeight(scroll, 184)
-	g.scrollPolicy(scroll, 2, 1) // vertical scrollbar when needed
+	g.scrollPolicy(scroll, 1, 1) // show horizontal and vertical scrollbars as needed
+	g.overlayScrolling(scroll, 0)
 	w.class(scroll, "ea-file-list")
-	w.fileList = g.boxNew(1, 0)
+	var types [len(fileHeadings)]uintptr
+	for i := range types {
+		types[i] = gTypeString
+	}
+	w.fileStore = g.storeNew(int32(len(types)), &types[0])
+	w.fileList = g.treeNew(w.fileStore)
+	g.unref(w.fileStore)
+	w.fileSelection = g.treeSelection(w.fileList)
+	for i, title := range fileHeadings {
+		column, cell := g.treeColumnNew(), g.cellTextNew()
+		g.columnTitle(column, title)
+		g.columnSizing(column, 1) // GTK_TREE_VIEW_COLUMN_AUTOSIZE
+		g.columnMinWidth(column, [...]int32{136, 80, 164, 124}[i])
+		g.columnPack(column, cell, 1)
+		g.columnAttribute(column, cell, "text", int32(i))
+		g.treeAppendColumn(w.fileList, column)
+	}
 	g.containerAdd(scroll, w.fileList)
 	g.pack(filesCard, scroll, 1, 1, 0)
+
+	listActions := g.boxNew(0, 8)
+	g.halign(listActions, 2)
+	g.pack(filesCard, listActions, 0, 0, 0)
+	button(listActions, buttonClear)
+	w.removeButton = g.buttonNew("Remove selected")
+	g.pack(listActions, w.removeButton, 0, 0, 0)
+	g.connect(w.removeButton, "clicked", purego.NewCallback(func(_, _ uintptr) {
+		app.removeItem(w.selectedFile())
+	}), 0, 0, 0)
+	g.connect(w.fileSelection, "changed", purego.NewCallback(func(_, _ uintptr) {
+		w.updateRemove()
+	}), 0, 0, 0)
 
 	actionRow := g.boxNew(0, 10)
 	g.halign(actionRow, 2) // GTK_ALIGN_END
@@ -358,7 +442,8 @@ func runWindow(app *workflow) error {
 	g.pack(root, w.statusBox, 0, 0, 0)
 	statusRow := g.boxNew(0, 12)
 	g.pack(w.statusBox, statusRow, 0, 0, 0)
-	w.status = w.label("", "")
+	w.status = w.label("", "ea-message-text")
+	g.maxWidth(w.status, 90)
 	g.pack(statusRow, w.status, 1, 1, 0)
 	cancel := g.buttonNew(buttonLabels[buttonCancel])
 	w.class(cancel, "destructive-action")
@@ -408,31 +493,42 @@ func (w *gtkWindow) label(text, class string) uintptr {
 	return l
 }
 
+func (w *gtkWindow) selectedFile() int {
+	g := &w.gtk
+	var iter gtkTreeIter
+	if g.selectedIter(w.fileSelection, 0, &iter) == 0 {
+		return -1
+	}
+	path := g.iterPath(w.fileStore, &iter)
+	defer g.pathFree(path)
+	return int(*g.pathIndices(path))
+}
+
+func (w *gtkWindow) updateRemove() {
+	w.gtk.setSensitive(w.removeButton, boolInt(w.canRemove && w.selectedFile() >= 0))
+}
+
 func (w *gtkWindow) renderFiles(files []fileRow) {
 	g := &w.gtk
-	for _, child := range w.listChildren {
-		g.destroy(child)
-	}
-	w.listChildren = w.listChildren[:0]
+	selected := w.selectedFile()
+	g.storeClear(w.fileStore)
 	for _, file := range files {
-		row := g.boxNew(1, 2)
-		w.class(row, "ea-file-row")
-		g.tooltip(row, file.text())
-		for i, text := range []string{file.name, file.directory} {
-			class := "ea-name"
-			if i == 1 {
-				class = "ea-detail"
-			}
-			label := w.label(text, class)
-			g.wrap(label, 0)
-			g.ellipsize(label, 2)
-			g.pack(row, label, 0, 0, 0)
+		var iter gtkTreeIter
+		g.storeAppend(w.fileStore, &iter)
+		for i, text := range file.cells() {
+			var value gtkValue
+			g.valueInit(&value, gTypeString)
+			g.valueString(&value, text)
+			g.storeSet(w.fileStore, &iter, int32(i), &value)
+			g.valueUnset(&value)
 		}
-		g.pack(w.fileList, row, 0, 0, 0)
-		w.listChildren = append(w.listChildren, row)
+	}
+	if selected >= 0 && len(files) > 0 {
+		path := g.pathNew(strconv.Itoa(min(selected, len(files)-1)))
+		g.treeCursor(w.fileList, path, 0, 0)
+		g.pathFree(path)
 	}
 	w.files = slices.Clone(files)
-	g.showAll(w.fileList)
 }
 
 func (w *gtkWindow) render(v view) {
@@ -440,12 +536,15 @@ func (w *gtkWindow) render(v view) {
 	g.setText(w.keyName, v.keyName)
 	g.setText(w.keyDetail, v.keyDetail)
 	g.setText(w.filesName, v.filesTitle)
+	if (len(w.files) == 0) != (len(v.files) == 0) {
+		g.buttonLabel(w.controls[buttonAddFiles], v.addFilesLabel())
+	}
 	g.setVisible(w.keyDetail, boolInt(v.keyDetail != ""))
 	if !slices.Equal(w.files, v.files) {
 		w.renderFiles(v.files)
 	}
 
-	g.setMarkup(w.status, html.EscapeString(v.status))
+	g.setText(w.status, v.status)
 	g.setVisible(w.statusBox, boolInt(v.status != "" || v.progress >= 0))
 	if v.tone != w.lastTone {
 		ctx := g.styleContext(w.statusBox)
@@ -462,6 +561,8 @@ func (w *gtkWindow) render(v view) {
 		}
 		g.setSensitive(control, on)
 	}
+	w.canRemove = v.enabled[buttonClear]
+	w.updateRemove()
 	g.setVisible(w.controls[buttonCancel], boolInt(v.progress >= 0))
 	g.setVisible(w.progress, boolInt(v.progress >= 0))
 	if v.progress >= 0 {

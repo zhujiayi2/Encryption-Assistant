@@ -55,6 +55,13 @@ var buttonLabels = [buttonCount]string{
 	"Choose key…", "Create new key…", "Add files…", "Add folder…", "Clear list", "Encrypt", "Decrypt", "Cancel",
 }
 
+func (v view) addFilesLabel() string {
+	if len(v.files) > 0 {
+		return "Add more files…"
+	}
+	return buttonLabels[buttonAddFiles]
+}
+
 type tone int
 
 const (
@@ -77,12 +84,27 @@ type view struct {
 }
 
 type fileRow struct {
-	name      string
-	directory string
+	name, size, modified, directory string
 }
 
-func (row fileRow) text() string {
-	return row.name + "    —    " + row.directory
+var fileHeadings = [...]string{"Name", "Size", "Date modified", "Location"}
+
+func (row fileRow) cells() [len(fileHeadings)]string {
+	return [...]string{row.name, row.size, row.modified, row.directory}
+}
+
+func describeFile(path string, info fs.FileInfo) fileRow {
+	row := fileRow{
+		name: displayPath(filepath.Base(path)), directory: displayPath(filepath.Dir(path)),
+		size: "—", modified: "—",
+	}
+	if info != nil {
+		if !info.IsDir() {
+			row.size = fmt.Sprintf("%d bytes", info.Size())
+		}
+		row.modified = info.ModTime().Local().Format("02 Jan 2006, 15:04:05")
+	}
+	return row
 }
 
 func displayPath(path string) string {
@@ -119,6 +141,7 @@ type workflow struct {
 	run   runner
 	key   string
 	items []string
+	rows  map[string]fileRow
 
 	status string
 	tone   tone
@@ -187,7 +210,11 @@ func (app *workflow) view() view {
 	}
 	v.files = make([]fileRow, 0, len(app.items))
 	for _, path := range app.items {
-		v.files = append(v.files, fileRow{name: displayPath(filepath.Base(path)), directory: displayPath(filepath.Dir(path))})
+		row, ok := app.rows[path]
+		if !ok {
+			row = describeFile(path, nil)
+		}
+		v.files = append(v.files, row)
 	}
 	switch len(v.files) {
 	case 0:
@@ -250,7 +277,7 @@ func (app *workflow) action(button int) {
 		if home, err := os.UserHomeDir(); err == nil {
 			dir = home
 		}
-		if path := withExtension(app.save("Save your new key", dir, "my-encryption.key"), ".key"); path != "" {
+		if path := withExtension(app.save("Save your new key", dir, "private.key"), ".key"); path != "" {
 			app.start([]operation{{args: []string{"keygen", "-out", path}, target: path}}, path, "")
 		}
 	case buttonAddFiles:
@@ -260,11 +287,27 @@ func (app *workflow) action(button int) {
 			app.add([]string{dir})
 		}
 	case buttonClear:
-		app.items = nil
+		app.clearItems()
 		app.say(toneGuide, "")
 	case buttonEncrypt, buttonDecrypt:
 		app.process(button == buttonDecrypt)
 	}
+}
+
+func (app *workflow) removeItem(index int) {
+	if app.busy() || index < 0 || index >= len(app.items) {
+		return
+	}
+	delete(app.rows, app.items[index])
+	copy(app.items[index:], app.items[index+1:])
+	app.items[len(app.items)-1] = ""
+	app.items = app.items[:len(app.items)-1]
+	app.say(toneGuide, "")
+}
+
+func (app *workflow) clearItems() {
+	app.items = nil
+	app.rows = nil
 }
 
 func (app *workflow) useKey(path string) {
@@ -290,6 +333,9 @@ func (app *workflow) add(paths []string) bool {
 		return false
 	}
 	seen := make(map[string]bool, len(app.items))
+	if app.rows == nil {
+		app.rows = make(map[string]fileRow)
+	}
 	for _, item := range app.items {
 		seen[item] = true
 	}
@@ -298,7 +344,8 @@ func (app *workflow) add(paths []string) bool {
 		if seen[path] {
 			continue
 		}
-		if _, err := os.Stat(path); err != nil {
+		info, err := os.Stat(path)
+		if err != nil {
 			app.say(toneError, fmt.Sprintf("Could not open %s: %s", filepath.Base(path), friendly(err)))
 			return false
 		}
@@ -308,6 +355,7 @@ func (app *workflow) add(paths []string) bool {
 		}
 		seen[path] = true
 		app.items = append(app.items, path)
+		app.rows[path] = describeFile(path, info)
 		added++
 	}
 	app.say(toneGuide, "")
@@ -583,6 +631,9 @@ func (app *workflow) finish(j *job, err error) {
 	kept := ""
 	if j.archive == "" && completed > 0 && completed < len(j.operations) {
 		kept = fmt.Sprintf(" %d of %d items had already finished and were saved.", completed, len(j.operations))
+		for _, path := range app.items[:completed] {
+			delete(app.rows, path)
+		}
 		app.items = app.items[completed:]
 	}
 	switch {
@@ -598,10 +649,10 @@ func (app *workflow) finish(j *job, err error) {
 		app.useKey(j.newKey)
 		app.say(toneSuccess, fmt.Sprintf("Key created and selected: %s. Keep a backup.", filepath.Base(j.newKey)))
 	case j.archive != "":
-		app.items = nil
+		app.clearItems()
 		app.say(toneSuccess, fmt.Sprintf("Saved %d encrypted items in %s.", len(j.operations), j.archive))
 	default:
-		app.items = nil
+		app.clearItems()
 		op := j.operations[0]
 		if op.decrypt {
 			app.say(toneSuccess, fmt.Sprintf("%d items were decrypted and saved in %s.", len(j.operations), op.target))

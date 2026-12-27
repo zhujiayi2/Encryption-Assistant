@@ -19,6 +19,7 @@ import (
 type fakeWindow struct {
 	last       view
 	saveAs     string
+	suggested  string
 	folder     string
 	unlocks    [][]byte
 	creates    [][]byte
@@ -32,7 +33,8 @@ type fakeWindow struct {
 func (f *fakeWindow) pickKey(string) string            { return "" }
 func (f *fakeWindow) pickFiles(string) []string        { return f.files }
 func (f *fakeWindow) pickFolder(string, string) string { return f.folder }
-func (f *fakeWindow) save(string, string, string) string {
+func (f *fakeWindow) save(_, _, name string) string {
+	f.suggested = name
 	return f.saveAs
 }
 func (f *fakeWindow) confirmZip() bool {
@@ -112,6 +114,48 @@ func TestViewListsEverySelectedItem(t *testing.T) {
 	app.items = nil
 	if v := app.view(); len(v.files) != 0 || v.filesTitle != "No items selected" {
 		t.Fatalf("empty selection: %+v", v.files)
+	}
+}
+
+func TestSelectionMetadataAndRemoval(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "report.txt"), filepath.Join(t.TempDir(), "report.txt")
+	modified := time.Date(2025, 6, 8, 14, 30, 0, 0, time.Local)
+	for _, path := range []string{first, second} {
+		if err := os.WriteFile(path, []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &fakeWindow{}
+	app := &workflow{window: f, key: filepath.Join(dir, "private.key")}
+	app.action(buttonCreateKey)
+	if f.suggested != "private.key" {
+		t.Fatalf("suggested key name = %q", f.suggested)
+	}
+	app.add([]string{first, second})
+	if f.last.addFilesLabel() != "Add more files…" ||
+		f.last.files[0].cells() != ([4]string{"report.txt", "5 bytes", "08 Jun 2025, 14:30:00", dir}) {
+		t.Fatalf("unexpected selection: %+v", f.last)
+	}
+	app.job = &job{}
+	app.removeItem(0)
+	app.job = nil
+	if len(app.items) != 2 {
+		t.Fatal("removed an item during an operation")
+	}
+	app.removeItem(0)
+	if len(app.items) != 1 || app.items[0] != second || len(f.last.files) != 1 || !f.last.enabled[buttonEncrypt] {
+		t.Fatalf("unexpected remaining selection: %+v", f.last)
+	}
+	if _, err := os.Stat(first); err != nil {
+		t.Fatalf("removed the source file: %v", err)
+	}
+	app.removeItem(0)
+	if f.last.addFilesLabel() != "Add files…" || f.last.enabled[buttonEncrypt] {
+		t.Fatalf("unexpected empty selection: %+v", f.last)
 	}
 }
 

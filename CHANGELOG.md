@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.2
+
+- New key files default to `private.key`.
+- The selected files table shows names, exact sizes, modification times and locations. Columns resize to fit their content, with scrollbars when needed.
+- Remove individual entries from the selection. After adding items, the file picker button reads **Add more files…**
+- Align the title icon, improve status message typography and spacing, and give action buttons clearer labels, rounded corners and hover feedback.
+
 ## 0.5.1
 
 - Reworked the desktop layout with a scrollable list of every selected item and a visible drag-and-drop prompt.

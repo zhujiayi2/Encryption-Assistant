@@ -104,6 +104,31 @@ func TestWindowsPassphraseDialogs(t *testing.T) {
 	user.NewProc("ShowWindow").Call(w.handle, 5)
 	defer user.NewProc("DestroyWindow").Call(w.handle)
 
+	// Check the native table and the Remove selected command in the main window.
+	longName := strings.Repeat("Meeting notes ", 14) + ".docx"
+	first, second := filepath.Join(t.TempDir(), longName), filepath.Join(t.TempDir(), "notes.docx")
+	app.items = []string{first, second}
+	app.refresh()
+	if count := send(w.fileList, 0x1004, 0, 0); count != 2 { // LVM_GETITEMCOUNT
+		report(t, "file table contains %d rows, want 2", count)
+	}
+	if width := send(w.fileList, 0x101D, 0, 0); width <= uintptr(w.s(592)) { // LVM_GETCOLUMNWIDTH
+		report(t, "long filename column width %d does not extend past the viewport", width)
+	}
+	buffer := make([]uint16, 256)
+	text := listItem{Text: &buffer[0], TextMax: int32(len(buffer))}
+	procSend.Call(w.fileList, 0x1073, 0, uintptr(unsafe.Pointer(&text))) // LVM_GETITEMTEXTW
+	if name := syscall.UTF16ToString(buffer); name != longName {
+		report(t, "file table returned %q for the long filename", name)
+	}
+	selected := listItem{State: 3, StateMask: 3}
+	procSend.Call(w.fileList, 0x102B, 0, uintptr(unsafe.Pointer(&selected))) // LVM_SETITEMSTATE
+	send(w.removeButton, 0x00F5, 0, 0)                                       // BM_CLICK
+	if len(app.items) != 1 || app.items[0] != second {
+		report(t, "selection after removing the first row: %v", app.items)
+	}
+	app.action(buttonClear)
+
 	direct := []struct {
 		name   string
 		open   func() ([]byte, error)

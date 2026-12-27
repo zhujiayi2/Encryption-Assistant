@@ -32,6 +32,7 @@ const (
 
 	wmDestroy, wmPaint, wmClose = 0x0002, 0x000F, 0x0010
 	wmSetFont, wmDrawItem       = 0x0030, 0x002B
+	wmNotify                    = 0x004E
 	wmCommand, wmTimer          = 0x0111, 0x0113
 	wmCtlColorBtn               = 0x0135
 	wmCtlColorStatic            = 0x0138
@@ -42,18 +43,18 @@ const (
 func rgb(r, g, b uint32) uint32 { return r | g<<8 | b<<16 }
 
 var (
-	colourBackground = rgb(243, 246, 251)
-	colourCard       = rgb(255, 255, 255)
-	colourBorder     = rgb(220, 229, 240)
-	colourAccent     = rgb(37, 99, 235)
-	colourHint       = rgb(237, 244, 255)
-	colourAccentDown = rgb(29, 78, 186)
-	colourDisabled   = rgb(203, 208, 215)
-	colourText       = rgb(31, 41, 55)
-	colourMuted      = rgb(82, 98, 121)
-	colourGood       = rgb(21, 128, 61)
-	colourBad        = rgb(185, 28, 28)
-	toneColours      = map[tone]uint32{
+	colourBackground  = rgb(243, 246, 251)
+	colourCard        = rgb(255, 255, 255)
+	colourBorder      = rgb(220, 229, 240)
+	colourAccent      = rgb(37, 99, 235)
+	colourHint        = rgb(237, 244, 255)
+	colourAccentDown  = rgb(29, 78, 186)
+	colourAccentHover = rgb(32, 83, 208)
+	colourText        = rgb(31, 41, 55)
+	colourMuted       = rgb(82, 98, 121)
+	colourGood        = rgb(21, 128, 61)
+	colourBad         = rgb(185, 28, 28)
+	toneColours       = map[tone]uint32{
 		toneGuide: rgb(232, 240, 254), toneBusy: rgb(234, 236, 239),
 		toneSuccess: rgb(220, 245, 231), toneError: rgb(253, 228, 228),
 	}
@@ -85,6 +86,31 @@ type paintStruct struct {
 	Paint              winRect
 	Restore, IncUpdate int32
 	Reserved           [32]byte
+}
+
+type winNotify struct {
+	From, ID uintptr
+	Code     int32
+}
+
+type listColumn struct {
+	Mask             uint32
+	Format, Width    int32
+	Text             *uint16
+	TextMax, SubItem int32
+}
+
+type listItem struct {
+	Mask                         uint32
+	Index, SubItem               int32
+	State, StateMask             uint32
+	Text                         *uint16
+	TextMax, Image               int32
+	Param                        uintptr
+	Indent, GroupID              int32
+	Columns                      uint32
+	ColumnIndexes, ColumnFormats uintptr
+	Group                        int32
 }
 
 type drawItem struct {
@@ -141,8 +167,12 @@ type winWindow struct {
 	files                                   []fileRow
 	status, progress                        uintptr
 	controls                                [buttonCount]uintptr
+	icon, removeButton, controlSubclass     uintptr
+	hovered                                 uintptr
+	buttons                                 map[uintptr]winButton
 	cards                                   []winRect
 	banner                                  winRect
+	bannerVisible                           bool
 	dropArea                                winRect
 	tone                                    tone
 	painted                                 map[uintptr]paint
@@ -151,6 +181,11 @@ type winWindow struct {
 	promptProc    uintptr
 	promptClass   bool
 	promptHandler func(uintptr, uint32, uintptr, uintptr) uintptr
+}
+
+type winButton struct {
+	label   string
+	primary bool
 }
 
 func wide(text string) *uint16 {
@@ -299,8 +334,10 @@ func openWindow(app *workflow) (*winWindow, error) {
 	cursor, _, _ := user.NewProc("LoadCursorW").Call(0, 32512)
 	icon, smallIcon := appIcons(instance)
 	defWindow := user.NewProc("DefWindowProcW")
-	w := &winWindow{app: app, instance: instance, dpi: dpi, fonts: map[string]uintptr{}, brushes: map[uint32]uintptr{},
+	w := &winWindow{app: app, instance: instance, dpi: dpi, icon: icon, fonts: map[string]uintptr{}, brushes: map[uint32]uintptr{},
+		buttons: map[uintptr]winButton{},
 		painted: map[uintptr]paint{}, texts: map[uintptr]string{}}
+	w.controlSubclass = syscall.NewCallback(w.controlMessage)
 	callback := syscall.NewCallback(func(handle uintptr, msg uint32, wp, lp uintptr) uintptr {
 		switch msg {
 		case wmCommand:
@@ -308,6 +345,16 @@ func openWindow(app *workflow) (*winWindow, error) {
 			if id >= 100 && id < 100+buttonCount && wp>>16 == 0 {
 				app.action(id - 100)
 				return 0
+			}
+			switch {
+			case lp == w.removeButton && id == 200 && wp>>16 == 0:
+				w.removeSelected()
+				return 0
+			}
+		case wmNotify:
+			note := at[winNotify](&lp)
+			if note.From == w.fileList && note.Code == -101 { // LVN_ITEMCHANGED
+				w.updateRemove()
 			}
 		case wmDropFiles:
 			if paths := droppedWindows(wp); paths != nil {
@@ -338,8 +385,9 @@ func openWindow(app *workflow) (*winWindow, error) {
 				return p.brush
 			}
 		case wmDrawItem:
-			w.drawPrimary(at[drawItem](&lp))
-			return 1
+			if w.drawButton(at[drawItem](&lp)) {
+				return 1
+			}
 		case wmClose:
 			if app.busy() {
 				app.say(toneBusy, "Please wait for the current task to finish, or click Cancel first.")
@@ -371,7 +419,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 	w.handle = handle
 	app.window = w
 	shell.NewProc("DragAcceptFiles").Call(handle, 1)
-	w.layout(icon)
+	w.layout()
 	app.refresh()
 	user.NewProc("SetTimer").Call(handle, 1, 70, 0)
 	return w, nil
@@ -385,20 +433,21 @@ func (w *winWindow) control(parent uintptr, class, text string, style uintptr, x
 	return c
 }
 
-func (w *winWindow) layout(icon uintptr) {
+func (w *winWindow) layout() {
 	body := w.font("body", 9, 400)
 	card := paint{w.brush(colourCard), colourText}
 	muted := paint{w.brush(colourCard), colourMuted}
 	label := func(text string, x, y, width, height int32, font uintptr, p paint, style uintptr) uintptr {
 		return w.control(w.handle, "STATIC", text, ssNoPrefix|style, x, y, width, height, 0, font, p)
 	}
-	button := func(index int, x, y, width, height int32, style uintptr) {
-		w.controls[index] = w.control(w.handle, "BUTTON", buttonLabels[index], wsTabStop|style, x, y, width, height,
-			uintptr(100+index), body, paint{w.brush(colourCard), colourText})
+	button := func(index int, x, y, width, height int32, background uintptr) {
+		label := buttonLabels[index]
+		c := w.control(w.handle, "BUTTON", label, wsTabStop|bsOwner, x, y, width, height,
+			uintptr(100+index), 0, paint{background, colourText})
+		w.controls[index] = c
+		w.registerButton(c, label, index == buttonEncrypt)
 	}
 	header := paint{w.brush(colourBackground), colourText}
-	iconControl := w.control(w.handle, "STATIC", "", 3, 24, 23, 36, 36, 0, 0, header) // SS_ICON
-	send(iconControl, 0x0170, icon, 0)                                                // STM_SETICON
 	label(appTitle, 72, 22, 584, 39, w.font("title", 21, 700), header, 0)
 
 	section := func(top, height int32, heading string) {
@@ -408,29 +457,34 @@ func (w *winWindow) layout(icon uintptr) {
 	section(72, 104, keyHeading)
 	w.keyName = label("", 44, 113, 302, 21, w.font("name", 10, 600), card, ssEndEllipsis)
 	w.keyDetail = label("", 44, 137, 302, 20, body, muted, ssPathEllipsis)
-	button(buttonChooseKey, 359, 111, 124, 34, 0)
-	button(buttonCreateKey, 491, 111, 145, 34, 0)
+	button(buttonChooseKey, 375, 111, 114, 34, card.brush)
+	button(buttonCreateKey, 497, 111, 139, 34, card.brush)
 
 	section(190, 310, filesHeading)
 	w.filesName = label("", 44, 233, 230, 20, body, muted, 0)
-	button(buttonAddFiles, 291, 211, 109, 34, 0)
-	button(buttonAddFolder, 408, 211, 120, 34, 0)
-	button(buttonClear, 536, 211, 100, 34, 0)
+	button(buttonAddFiles, 383, 211, 133, 34, card.brush)
+	button(buttonAddFolder, 524, 211, 112, 34, card.brush)
 	label(filesHint, 52, 259, 576, 19, body, paint{w.brush(colourHint), colourAccentDown}, 0)
 	w.dropArea = winRect{w.s(44), w.s(254), w.s(636), w.s(281)}
-	const listStyle = 0x00800000 | 0x00200000 | 0x00100000 | 0x4000 | 0x100 // border, scrollbars, LBS_NOSEL, LBS_NOINTEGRALHEIGHT
-	w.fileList = w.control(w.handle, "LISTBOX", "", wsTabStop|listStyle, 44, 288, 592, 192, 0, w.font("file", 10, 400), card)
+	const listStyle = 0x00800000 | 0x8000 | 0x8 | 0x4 | 1 // border, unsortable headers, show selection, single selection, report
+	w.fileList = w.control(w.handle, "SysListView32", "", wsTabStop|listStyle, 44, 288, 592, 155, 201, w.font("file", 11, 400), card)
+	send(w.fileList, 0x1036, 0, 0x10000|0x20) // LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT
+	for index, title := range fileHeadings {
+		column := listColumn{Mask: 0x2 | 0x4, Width: w.s(120), Text: wide(title)}
+		procSend.Call(w.fileList, 0x1061, uintptr(index), uintptr(unsafe.Pointer(&column))) // LVM_INSERTCOLUMNW
+	}
+	comctl.NewProc("SetWindowSubclass").Call(w.fileList, w.controlSubclass, 1, 0)
+	w.removeButton = w.control(w.handle, "BUTTON", "Remove selected", wsTabStop|bsOwner, 502, 451, 134, 32, 200, 0, card)
+	w.registerButton(w.removeButton, "Remove selected", false)
+	button(buttonClear, 403, 451, 91, 32, card.brush)
 
-	button(buttonDecrypt, 350, 516, 140, 40, 0)
-	send(w.controls[buttonDecrypt], wmSetFont, w.font("primary", 10, 600), 1)
-	button(buttonEncrypt, 502, 516, 154, 40, bsOwner)
-	send(w.controls[buttonEncrypt], wmSetFont, w.font("primary", 10, 600), 1)
+	button(buttonDecrypt, 411, 516, 112, 38, header.brush)
+	button(buttonEncrypt, 533, 516, 123, 38, header.brush)
 
 	w.banner = winRect{w.s(24), w.s(572), w.s(656), w.s(632)}
-	w.status = label("", 40, 582, 474, 32, body, paint{0, colourText}, 0)
-	w.controls[buttonCancel] = w.control(w.handle, "BUTTON", buttonLabels[buttonCancel], wsTabStop, 540, 582, 100, 32,
-		100+buttonCancel, body, paint{0, colourText})
-	w.progress = w.control(w.handle, "msctls_progress32", "", 0, 40, 617, 474, 7, 0, 0, paint{})
+	w.status = label("", 40, 582, 600, 44, w.font("status", 12, 500), paint{0, colourText}, 0)
+	button(buttonCancel, 550, 582, 90, 30, 0)
+	w.progress = w.control(w.handle, "msctls_progress32", "", 0, 40, 616, 600, 7, 0, 0, paint{})
 }
 
 func (w *winWindow) round(dc uintptr, r winRect, fill, border uint32, radius int32) {
@@ -457,26 +511,91 @@ func (w *winWindow) paint(dc uintptr) {
 	for _, card := range w.cards {
 		w.round(dc, card, colourCard, colourBorder, 14)
 	}
-	colour := toneColours[w.tone]
+	user.NewProc("DrawIconEx").Call(dc, uintptr(w.s(24)), uintptr(w.s(25)), w.icon, uintptr(w.s(36)), uintptr(w.s(36)), 0, 0, 3)
 	w.round(dc, w.dropArea, colourHint, colourHint, 6)
-	w.round(dc, w.banner, colour, colour, 12)
+	if w.bannerVisible {
+		colour := toneColours[w.tone]
+		w.round(dc, w.banner, colour, colour, 14)
+	}
 }
 
-func (w *winWindow) drawPrimary(item *drawItem) {
-	fill := colourAccent
-	switch {
-	case item.ItemState&4 != 0: // disabled
-		fill = colourDisabled
-	case item.ItemState&1 != 0: // pressed
-		fill = colourAccentDown
+func (w *winWindow) registerButton(control uintptr, label string, primary bool) {
+	w.buttons[control] = winButton{label, primary}
+	comctl.NewProc("SetWindowSubclass").Call(control, w.controlSubclass, 1, 0)
+}
+
+func (w *winWindow) controlMessage(handle uintptr, msg uint32, wp, lp, id, _ uintptr) uintptr {
+	switch msg {
+	case 0x0200: // WM_MOUSEMOVE
+		if _, ok := w.buttons[handle]; ok && w.hovered != handle {
+			previous := w.hovered
+			w.hovered = handle
+			if previous != 0 {
+				user.NewProc("InvalidateRect").Call(previous, 0, 0)
+			}
+			track := struct {
+				Size, Flags uint32
+				Handle      uintptr
+				HoverTime   uint32
+			}{Flags: 2, Handle: handle} // TME_LEAVE
+			track.Size = uint32(unsafe.Sizeof(track))
+			user.NewProc("TrackMouseEvent").Call(uintptr(unsafe.Pointer(&track)))
+			user.NewProc("InvalidateRect").Call(handle, 0, 0)
+		}
+	case 0x02A3: // WM_MOUSELEAVE
+		if w.hovered == handle {
+			w.hovered = 0
+			user.NewProc("InvalidateRect").Call(handle, 0, 0)
+		}
+	case 0x0100: // WM_KEYDOWN
+		if handle == w.fileList && wp == 0x2E { // VK_DELETE
+			w.removeSelected()
+			return 0
+		}
+	case 0x0082: // WM_NCDESTROY
+		delete(w.buttons, handle)
+		if w.hovered == handle {
+			w.hovered = 0
+		}
+		comctl.NewProc("RemoveWindowSubclass").Call(handle, w.controlSubclass, id)
 	}
-	user.NewProc("FillRect").Call(item.DC, uintptr(unsafe.Pointer(&item.Rect)), w.brush(colourCard))
-	w.round(item.DC, item.Rect, fill, fill, 8)
+	result, _, _ := comctl.NewProc("DefSubclassProc").Call(handle, uintptr(msg), wp, lp)
+	return result
+}
+
+func (w *winWindow) drawButton(item *drawItem) bool {
+	button, ok := w.buttons[item.Item]
+	if !ok {
+		return false
+	}
+	fill, border, text := colourCard, rgb(198, 211, 229), colourText
+	hover, pressed := colourHint, rgb(218, 231, 254)
+	if button.primary {
+		fill, border, text = colourAccent, colourAccent, colourCard
+		hover, pressed = colourAccentHover, colourAccentDown
+	}
+	switch {
+	case item.ItemState&4 != 0:
+		fill, border, text = rgb(234, 240, 248), colourBorder, colourMuted
+	case item.ItemState&1 != 0: // pressed
+		fill = pressed
+	case w.hovered == item.Item:
+		fill = hover
+	}
+	background := w.painted[item.Item].brush
+	if background == 0 {
+		background = w.brush(toneColours[w.tone])
+	}
+	user.NewProc("FillRect").Call(item.DC, uintptr(unsafe.Pointer(&item.Rect)), background)
+	w.round(item.DC, item.Rect, fill, border, 14)
 	gdi.NewProc("SetBkMode").Call(item.DC, 1)
-	gdi.NewProc("SetTextColor").Call(item.DC, uintptr(rgb(255, 255, 255)))
-	old, _, _ := gdi.NewProc("SelectObject").Call(item.DC, w.font("primary", 10, 600))
-	text := buttonLabels[buttonEncrypt]
-	user.NewProc("DrawTextW").Call(item.DC, uintptr(unsafe.Pointer(wide(text))), ^uintptr(0), uintptr(unsafe.Pointer(&item.Rect)), 0x1|0x4|0x20)
+	gdi.NewProc("SetTextColor").Call(item.DC, uintptr(text))
+	points := 11.0
+	if button.primary {
+		points = 12
+	}
+	old, _, _ := gdi.NewProc("SelectObject").Call(item.DC, w.font("button", points, 600))
+	user.NewProc("DrawTextW").Call(item.DC, uintptr(unsafe.Pointer(wide(button.label))), ^uintptr(0), uintptr(unsafe.Pointer(&item.Rect)), 0x1|0x4|0x20|0x800)
 	gdi.NewProc("SelectObject").Call(item.DC, old)
 	if item.ItemState&0x10 != 0 { // focused
 		focus := item.Rect
@@ -484,6 +603,7 @@ func (w *winWindow) drawPrimary(item *drawItem) {
 		focus.Left, focus.Top, focus.Right, focus.Bottom = focus.Left+inset, focus.Top+inset, focus.Right-inset, focus.Bottom-inset
 		user.NewProc("DrawFocusRect").Call(item.DC, uintptr(unsafe.Pointer(&focus)))
 	}
+	return true
 }
 
 func (w *winWindow) setText(control uintptr, text string) {
@@ -494,36 +614,101 @@ func (w *winWindow) setText(control uintptr, text string) {
 	user.NewProc("SetWindowTextW").Call(control, uintptr(unsafe.Pointer(wide(text))))
 }
 
+func (w *winWindow) selectedFile() int {
+	return int(int32(send(w.fileList, 0x100C, ^uintptr(0), 2))) // LVM_GETNEXTITEM, LVNI_SELECTED
+}
+
+func (w *winWindow) removeSelected() {
+	if index := w.selectedFile(); index >= 0 && !w.app.busy() {
+		w.app.removeItem(index)
+		user.NewProc("SetFocus").Call(w.fileList)
+	}
+}
+
+func (w *winWindow) updateRemove() {
+	var enabled uintptr
+	if !w.app.busy() && w.selectedFile() >= 0 {
+		enabled = 1
+	}
+	user.NewProc("EnableWindow").Call(w.removeButton, enabled)
+}
+
 func (w *winWindow) renderFiles(files []fileRow) {
-	const reset, add, extent = 0x0184, 0x0180, 0x0194 // LB_RESETCONTENT, LB_ADDSTRING, LB_SETHORIZONTALEXTENT
-	send(w.fileList, reset, 0, 0)
+	selected := w.selectedFile()
+	send(w.fileList, 0x000B, 0, 0) // WM_SETREDRAW
+	send(w.fileList, 0x1009, 0, 0) // LVM_DELETEALLITEMS
 	dc, _, _ := user.NewProc("GetDC").Call(w.fileList)
-	width := int32(0)
-	for _, file := range files {
-		text, err := syscall.UTF16FromString(file.text())
-		if err != nil {
-			continue
-		}
-		procSend.Call(w.fileList, add, 0, uintptr(unsafe.Pointer(&text[0])))
-		if dc != 0 {
-			font, _, _ := gdi.NewProc("SelectObject").Call(dc, w.font("file", 10, 400))
-			var size struct{ Width, Height int32 }
-			gdi.NewProc("GetTextExtentPoint32W").Call(dc, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)-1), uintptr(unsafe.Pointer(&size)))
-			gdi.NewProc("SelectObject").Call(dc, font)
-			width = max(width, size.Width)
+	selectObject := gdi.NewProc("SelectObject")
+	old, _, _ := selectObject.Call(dc, w.font("file", 11, 400))
+	extents := [...]int32{132, 82, 164, 124}
+	for index, file := range files {
+		for column, text := range file.cells() {
+			wideText, err := syscall.UTF16FromString(text)
+			if err != nil {
+				continue
+			}
+			item := listItem{Mask: 1, Index: int32(index), SubItem: int32(column), Text: &wideText[0]}
+			if column == 0 {
+				procSend.Call(w.fileList, 0x104D, 0, uintptr(unsafe.Pointer(&item))) // LVM_INSERTITEMW
+			} else {
+				procSend.Call(w.fileList, 0x1074, uintptr(index), uintptr(unsafe.Pointer(&item))) // LVM_SETITEMTEXTW
+			}
+			if dc != 0 {
+				var size struct{ Width, Height int32 }
+				gdi.NewProc("GetTextExtentPoint32W").Call(dc, uintptr(unsafe.Pointer(&wideText[0])), uintptr(len(wideText)-1), uintptr(unsafe.Pointer(&size)))
+				extents[column] = max(extents[column], (size.Width+w.s(24))*96/w.dpi+1)
+			}
 		}
 	}
 	if dc != 0 {
+		selectObject.Call(dc, old)
 		user.NewProc("ReleaseDC").Call(w.fileList, dc)
 	}
-	send(w.fileList, extent, uintptr(width+w.s(8)), 0)
+	for column, width := range extents {
+		send(w.fileList, 0x101E, uintptr(column), uintptr(w.s(width))) // LVM_SETCOLUMNWIDTH
+	}
+	if selected >= 0 && len(files) > 0 {
+		index := uintptr(min(selected, len(files)-1))
+		item := listItem{State: 3, StateMask: 3}                                 // LVIS_FOCUSED | LVIS_SELECTED
+		procSend.Call(w.fileList, 0x102B, index, uintptr(unsafe.Pointer(&item))) // LVM_SETITEMSTATE
+		send(w.fileList, 0x1013, index, 0)                                       // LVM_ENSUREVISIBLE
+	}
+	send(w.fileList, 0x000B, 1, 0)
+	user.NewProc("InvalidateRect").Call(w.fileList, 0, 1)
 	w.files = slices.Clone(files)
+}
+
+func (w *winWindow) renderStatus(text string, busy bool) {
+	width, available := w.s(600), w.s(52)
+	if busy {
+		width, available = w.s(490), w.s(36)
+	}
+	bounds := winRect{Right: width}
+	dc, _, _ := user.NewProc("GetDC").Call(w.status)
+	if dc != 0 {
+		selectObject := gdi.NewProc("SelectObject")
+		old, _, _ := selectObject.Call(dc, w.font("status", 12, 500))
+		user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(wide(text))), ^uintptr(0), uintptr(unsafe.Pointer(&bounds)), 0x400|0x10|0x800) // DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX
+		selectObject.Call(dc, old)
+		user.NewProc("ReleaseDC").Call(w.status, dc)
+	}
+	height := min(available, bounds.Bottom)
+	top := w.s(576) + (available-height)/2
+	user.NewProc("MoveWindow").Call(w.status, uintptr(w.s(40)), uintptr(top), uintptr(width), uintptr(height), 1)
+	w.setText(w.status, text)
 }
 
 func (w *winWindow) render(v view) {
 	w.setText(w.keyName, v.keyName)
 	w.setText(w.keyDetail, v.keyDetail)
 	w.setText(w.filesName, v.filesTitle)
+	if (len(w.files) == 0) != (len(v.files) == 0) {
+		control := w.controls[buttonAddFiles]
+		label := v.addFilesLabel()
+		w.buttons[control] = winButton{label: label}
+		w.setText(control, label)
+		user.NewProc("InvalidateRect").Call(control, 0, 0)
+	}
 	if !slices.Equal(w.files, v.files) {
 		w.renderFiles(v.files)
 	}
@@ -542,13 +727,15 @@ func (w *winWindow) render(v view) {
 		statusColour = colourGood
 	}
 	w.painted[w.status] = paint{0, statusColour}
-	if v.tone != w.tone {
+	hasStatus := v.status != "" || v.progress >= 0
+	if v.tone != w.tone || hasStatus != w.bannerVisible {
+		w.bannerVisible = hasStatus
 		w.tone = v.tone
 		user.NewProc("InvalidateRect").Call(w.handle, uintptr(unsafe.Pointer(&w.banner)), 1)
 		user.NewProc("InvalidateRect").Call(w.controls[buttonCancel], 0, 1)
 	}
-	delete(w.texts, w.status) // always repaint, the colour may have changed
-	w.setText(w.status, v.status)
+	w.renderStatus(v.status, v.progress >= 0)
+	w.updateRemove()
 	for _, c := range []uintptr{w.keyName, w.filesName, w.status} {
 		user.NewProc("InvalidateRect").Call(c, 0, 1)
 	}
