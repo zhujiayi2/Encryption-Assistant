@@ -11,7 +11,7 @@ import (
 	"io"
 )
 
-const envelopeMagic = "EAFENV3\n"
+const envelopeMagic = "EAFENV4\n"
 
 const (
 	envelopeVersion    = 1
@@ -108,17 +108,17 @@ func decryptEnvelope(dst io.Writer, src io.Reader, prefix []byte, recoveryKey Ke
 	}
 	if header[11] == paddedEnvelope {
 		padded := &paddingOutput{out: dst}
-		if err := decryptV2(padded, src, payloadHeader, payloadKey); err != nil {
+		if err := decryptPayload(padded, src, payloadHeader, payloadKey); err != nil {
 			return err
 		}
 		return padded.finish()
 	}
-	return decryptV2(dst, src, payloadHeader, payloadKey)
+	return decryptPayload(dst, src, payloadHeader, payloadKey)
 }
 
 func envelopeProtector(key Key, salt []byte) (cipher.AEAD, error) {
 	defer clear(key[:])
-	material, err := hkdf.Key(sha256.New, key[:], salt, "EAF3 recovery wrapping key", KeySize)
+	material, err := hkdf.Key(sha256.New, key[:], salt, "EAF4 recovery wrapping key", KeySize)
 	defer clear(material)
 	if err != nil {
 		return nil, err
@@ -132,7 +132,7 @@ func envelopeProtector(key Key, salt []byte) (cipher.AEAD, error) {
 
 func envelopeTag(dataKey Key, header []byte) ([]byte, error) {
 	defer clear(dataKey[:])
-	material, err := hkdf.Key(sha256.New, dataKey[:], nil, "EAF3 header commitment", KeySize)
+	material, err := hkdf.Key(sha256.New, dataKey[:], nil, "EAF4 header commitment", KeySize)
 	defer clear(material)
 	if err != nil {
 		return nil, err
@@ -144,7 +144,7 @@ func envelopeTag(dataKey Key, header []byte) ([]byte, error) {
 
 func envelopePayloadKey(dataKey Key, tag []byte) (Key, error) {
 	defer clear(dataKey[:])
-	material, err := hkdf.Key(sha256.New, dataKey[:], tag, "EAF3 payload key", KeySize)
+	material, err := hkdf.Key(sha256.New, dataKey[:], tag, "EAF4 payload key", KeySize)
 	defer clear(material)
 	if err != nil {
 		return Key{}, err

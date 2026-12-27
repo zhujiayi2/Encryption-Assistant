@@ -17,7 +17,7 @@ const (
 	KeySize    = 32
 	ChunkSize  = 1 << 20
 	headerSize = 32
-	magic      = "EAFENC2\n"
+	magic      = "EAFENC3\n"
 	tagSize    = 16
 )
 
@@ -77,10 +77,10 @@ func Decrypt(dst io.Writer, src io.Reader, key Key) error {
 	default:
 		return ErrInvalid
 	}
-	return decryptV2(dst, src, header, key)
+	return decryptPayload(dst, src, header, key)
 }
 
-func decryptV2(dst io.Writer, src io.Reader, header [headerSize]byte, key Key) error {
+func decryptPayload(dst io.Writer, src io.Reader, header [headerSize]byte, key Key) error {
 	defer clear(key[:])
 	if string(header[:8]) != magic {
 		return ErrInvalid
@@ -114,7 +114,7 @@ func process(dst io.Writer, src io.Reader, header [headerSize]byte, size uint64,
 	for index := uint64(0); ; index++ {
 		binary.LittleEndian.PutUint64(aad[headerSize:], index)
 		binary.LittleEndian.PutUint64(nonce[4:], index)
-		chunkKey, err := hkdf.Expand(sha256.New, root, "EAF2 AES-256-GCM"+string(aad[headerSize:]), KeySize)
+		chunkKey, err := hkdf.Expand(sha256.New, root, "EAF3 AES-256-GCM"+string(aad[headerSize:]), KeySize)
 		if err != nil {
 			return err
 		}

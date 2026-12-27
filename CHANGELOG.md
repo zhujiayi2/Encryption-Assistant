@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- This release uses a new ciphertext format. Open earlier encrypted files with the release that created them. Existing keys can encrypt and decrypt files in the new format.
+
+- Encrypted copies keep their original extensions and add `-en` to the filename. Decrypt removes this marker from the suggested output name.
+- Adding multiple files on the second selection offers to save the encrypted copies in one ZIP archive.
+- The desktop interface follows the system language, with English and Simplified Chinese translations.
+
 ## 0.3.3
 
 - Saving now keeps the file extension. If you retyped the name in the save window, Windows could drop the extension (for example saving `test` instead of `test.docx`), so the file would not open. The save window now shows the file type, and the app adds the extension if it is missing, on every platform.

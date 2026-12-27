@@ -5,7 +5,6 @@ package client
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"strings"
 
 	"encryption-assistant/internal/container"
+	"encryption-assistant/internal/output"
 )
 
 // Prompts the operation runner passes to its passphrase callback. The desktop
@@ -34,6 +34,9 @@ const (
 	filesHint = "Tip: you can also drag files and folders into this window."
 
 	maxItems = 32
+
+	zipTitle    = "Package encrypted files"
+	zipQuestion = "Save the encrypted copies of all selected items in one ZIP archive?"
 )
 
 // Buttons, in the order every platform creates them.
@@ -80,6 +83,7 @@ type window interface {
 	pickFolder(title, start string) string
 	save(title, dir, name string) string
 	render(view)
+	confirmZip() bool
 	// unlock asks for the passphrase of an existing key. retry is true after
 	// a wrong passphrase.
 	unlock(keyName string, retry bool) ([]byte, error)
@@ -92,9 +96,11 @@ type runner func(context.Context, []string, func(int), func(string) ([]byte, err
 
 type workflow struct {
 	window
-	run   runner
-	key   string
-	items []string
+	run            runner
+	key            string
+	items          []string
+	fileSelections int
+	packageZip     bool
 
 	status string
 	tone   tone
@@ -105,6 +111,7 @@ type workflow struct {
 type job struct {
 	operations []operation
 	newKey     string
+	archive    string
 	done       chan error
 	cancel     context.CancelFunc
 	progress   chan jobProgress
@@ -154,21 +161,21 @@ func (app *workflow) say(t tone, text string) {
 func (app *workflow) view() view {
 	v := view{progress: -1, tone: app.tone, status: app.status}
 	if app.key == "" {
-		v.keyName = "No key selected yet"
+		v.keyName = uiText("No key selected yet")
 	} else {
 		v.keyReady = true
 		v.keyName = filepath.Base(app.key)
-		v.keyDetail = "In " + filepath.Dir(app.key)
+		v.keyDetail = uiFormat("In %s", filepath.Dir(app.key))
 	}
 	v.filesReady = len(app.items) > 0
 	switch len(app.items) {
 	case 0:
-		v.filesTitle = "No files added yet"
+		v.filesTitle = uiText("No files added yet")
 	case 1:
 		v.filesTitle = describeItem(app.items[0])
-		v.filesBody = "In " + filepath.Dir(app.items[0])
+		v.filesBody = uiFormat("In %s", filepath.Dir(app.items[0]))
 	default:
-		v.filesTitle = fmt.Sprintf("%d items added", len(app.items))
+		v.filesTitle = uiFormat("%d items added", len(app.items))
 		v.filesBody = listNames(app.items, 4)
 	}
 	if app.busy() {
@@ -178,9 +185,9 @@ func (app *workflow) view() view {
 		v.status = app.job.describe()
 		switch {
 		case app.job.cancelling:
-			v.status = "Cancelling…"
+			v.status = uiText("Cancelling…")
 		case app.job.waiting:
-			v.status = "Waiting for your passphrase…"
+			v.status = uiText("Waiting for your passphrase…")
 		}
 		return v
 	}
@@ -194,13 +201,13 @@ func (app *workflow) view() view {
 		v.tone = toneGuide
 		switch {
 		case app.key == "" && len(app.items) == 0:
-			v.status = "Start by choosing your key, or create a new one."
+			v.status = uiText("Start by choosing your key, or create a new one.")
 		case app.key == "":
-			v.status = "Next: choose your key, or create a new one."
+			v.status = uiText("Next: choose your key, or create a new one.")
 		case len(app.items) == 0:
-			v.status = "Next: add the files or folders you want to encrypt or decrypt."
+			v.status = uiText("Next: add the files or folders you want to encrypt or decrypt.")
 		default:
-			v.status = "All set. Click Encrypt to lock, or Decrypt to unlock .eaf files."
+			v.status = uiText("Click Encrypt to create encrypted copies, or Decrypt to restore files.")
 		}
 	}
 	return v
@@ -209,7 +216,7 @@ func (app *workflow) view() view {
 func describeItem(path string) string {
 	name := filepath.Base(path)
 	if info, err := os.Stat(path); err == nil && info.IsDir() {
-		return name + " (folder)"
+		return uiFormat("%s (folder)", name)
 	}
 	return name
 }
@@ -218,7 +225,7 @@ func listNames(paths []string, limit int) string {
 	names := make([]string, 0, limit)
 	for i, path := range paths {
 		if i == limit {
-			return strings.Join(names, ", ") + fmt.Sprintf(" and %d more", len(paths)-limit)
+			return uiFormat("%s and %d more", strings.Join(names, ", "), len(paths)-limit)
 		}
 		names = append(names, filepath.Base(path))
 	}
@@ -236,7 +243,7 @@ func (app *workflow) action(button int) {
 	}
 	switch button {
 	case buttonChooseKey:
-		if key := app.pickKey("Choose your key file"); key != "" {
+		if key := app.pickKey(uiText("Choose your key file")); key != "" {
 			app.useKey(key)
 			app.say(toneGuide, "")
 		}
@@ -245,21 +252,40 @@ func (app *workflow) action(button int) {
 		if home, err := os.UserHomeDir(); err == nil {
 			dir = home
 		}
-		if path := withExtension(app.save("Save your new key", dir, "my-encryption.key"), ".key"); path != "" {
-			app.start([]operation{{args: []string{"keygen", "-protect", "-out", path}, target: path}}, path)
+		if path := withExtension(app.save(uiText("Save your new key"), dir, "my-encryption.key"), ".key"); path != "" {
+			app.start([]operation{{args: []string{"keygen", "-protect", "-out", path}, target: path}}, path, "")
 		}
 	case buttonAddFiles:
-		app.add(app.pickFiles("Add files"))
+		app.selectFiles()
 	case buttonAddFolder:
-		if dir := app.pickFolder("Add a folder to encrypt", ""); dir != "" {
+		if dir := app.pickFolder(uiText("Add a folder to encrypt"), ""); dir != "" {
 			app.add([]string{dir})
 		}
 	case buttonClear:
-		app.items = nil
+		app.clearItems()
 		app.say(toneGuide, "")
 	case buttonEncrypt, buttonDecrypt:
 		app.process(button == buttonDecrypt)
 	}
+}
+
+func (app *workflow) selectFiles() {
+	before := len(app.items)
+	app.add(app.pickFiles(uiText("Add files")))
+	added := len(app.items) - before
+	if added == 0 {
+		return
+	}
+	app.fileSelections++
+	if app.fileSelections == 2 && added > 1 {
+		app.packageZip = app.confirmZip()
+	}
+}
+
+func (app *workflow) clearItems() {
+	app.items = nil
+	app.fileSelections = 0
+	app.packageZip = false
 }
 
 func (app *workflow) useKey(path string) {
@@ -294,11 +320,11 @@ func (app *workflow) add(paths []string) bool {
 			continue
 		}
 		if _, err := os.Stat(path); err != nil {
-			app.say(toneError, "Could not open "+filepath.Base(path)+": "+friendly(err))
+			app.say(toneError, uiFormat("Could not open %s: %s", filepath.Base(path), friendly(err)))
 			return false
 		}
 		if len(app.items) == maxItems {
-			app.say(toneError, fmt.Sprintf("You can add up to %d items at a time. Process these first, then add the rest.", maxItems))
+			app.say(toneError, uiFormat("You can add up to %d items at a time. Process these first, then add the rest.", maxItems))
 			return added > 0
 		}
 		seen[path] = true
@@ -315,21 +341,18 @@ func plan(items []string, decrypt bool) ([]operation, error) {
 	for _, src := range items {
 		info, err := os.Stat(src)
 		if err != nil {
-			return nil, fmt.Errorf("could not open %s: %s", filepath.Base(src), friendly(err))
+			return nil, errors.New(uiFormat("Could not open %s: %s", filepath.Base(src), friendly(err)))
 		}
 		base := filepath.Base(src)
 		op := operation{source: src, decrypt: decrypt, isFolder: info.IsDir()}
-		command, name := "encrypt", base+".eaf"
+		command, name := "encrypt", output.EncryptedName(base)
 		switch {
 		case info.IsDir() && decrypt:
-			return nil, fmt.Errorf("%s is a folder. To decrypt, add the encrypted .eaf file instead", base)
+			return nil, errors.New(uiFormat("%s is a folder. To decrypt, add the encrypted file instead", base))
 		case info.IsDir():
-			command, name = "encrypt-dir", base+".tar.eaf"
+			command, name = "encrypt-dir", output.EncryptedName(base+".tar")
 		case decrypt:
-			command, name = "decrypt", base+".decrypted"
-			if strings.HasSuffix(strings.ToLower(base), ".eaf") && len(base) > 4 {
-				name = base[:len(base)-4]
-			}
+			command, name = "decrypt", output.DecryptedName(base)
 		}
 		op.args = []string{command, "-in", src}
 		op.target = name
@@ -350,58 +373,73 @@ func withExtension(path, ext string) string {
 
 func (app *workflow) process(decrypt bool) {
 	if app.key == "" {
-		app.say(toneError, "Please choose or create a key first.")
+		app.say(toneError, uiText("Please choose or create a key first."))
 		return
 	}
 	if len(app.items) == 0 {
-		app.say(toneError, "Please add at least one file or folder first.")
+		app.say(toneError, uiText("Please add at least one file or folder first."))
 		return
 	}
 	ops, err := plan(app.items, decrypt)
 	if err != nil {
-		app.say(toneError, sentence(err.Error()))
+		app.say(toneError, err.Error())
 		return
 	}
-	verb := "encrypted"
+	saveTitle := uiText("Save the encrypted file as")
+	folderTitle := uiText("Choose a folder to save the encrypted files in")
 	if decrypt {
-		verb = "decrypted"
+		saveTitle = uiText("Save the decrypted file as")
+		folderTitle = uiText("Choose a folder to save the decrypted files in")
 	}
+	var archive string
 	if len(ops) == 1 {
-		dst := withExtension(app.save("Save the "+verb+" file as", filepath.Dir(ops[0].source), ops[0].target), filepath.Ext(ops[0].target))
+		dst := withExtension(app.save(saveTitle, filepath.Dir(ops[0].source), ops[0].target), filepath.Ext(ops[0].target))
 		if dst == "" {
 			return
 		}
 		ops[0].target = dst
 	} else {
-		dir := app.pickFolder("Choose a folder to save the "+verb+" files in", filepath.Dir(ops[0].source))
-		if dir == "" {
-			return
+		var dir string
+		if !decrypt && app.packageZip {
+			archive = withExtension(app.save(uiText("Save the encrypted ZIP archive"), filepath.Dir(ops[0].source), "encrypted.zip"), ".zip")
+			if archive == "" {
+				return
+			}
+		} else {
+			dir = app.pickFolder(folderTitle, filepath.Dir(ops[0].source))
+			if dir == "" {
+				return
+			}
 		}
 		names := make(map[string]bool)
 		for i := range ops {
 			lower := strings.ToLower(ops[i].target)
 			if names[lower] {
-				app.say(toneError, "Two of the items would be saved as "+ops[i].target+". Rename one of them, or process them separately.")
+				app.say(toneError, uiFormat("Two of the items would be saved as %s. Rename one of them, or process them separately.", ops[i].target))
 				return
 			}
 			names[lower] = true
+			if archive != "" {
+				continue
+			}
 			ops[i].target = filepath.Join(dir, ops[i].target)
 			if _, err := os.Lstat(ops[i].target); err == nil {
-				app.say(toneError, filepath.Base(ops[i].target)+" already exists in that folder. Existing files are never overwritten, so move or rename it, or choose another folder.")
+				app.say(toneError, uiFormat("%s already exists in that folder. Existing files are never overwritten, so move or rename it, or choose another folder.", filepath.Base(ops[i].target)))
 				return
 			}
 		}
 	}
 	for i := range ops {
-		ops[i].args = append(ops[i].args, "-key", app.key, "-out", ops[i].target)
+		ops[i].args = append(ops[i].args, "-key", app.key)
 	}
-	app.start(ops, "")
+	app.start(ops, "", archive)
 }
 
-func (app *workflow) start(ops []operation, newKey string) {
+func (app *workflow) start(ops []operation, newKey, archive string) {
 	j := &job{
 		operations: ops,
 		newKey:     newKey,
+		archive:    archive,
 		done:       make(chan error, 1),
 		progress:   make(chan jobProgress, 1),
 		prompts:    make(chan promptRequest),
@@ -445,9 +483,8 @@ func (app *workflow) start(ops []operation, newKey string) {
 			}
 			return result.value, nil
 		}
-		var err error
-		for i, op := range ops {
-			err = app.run(ctx, op.args, func(percent int) {
+		execute := func(i int, args []string) error {
+			err := app.run(ctx, args, func(percent int) {
 				select {
 				case <-j.progress:
 				default:
@@ -455,8 +492,22 @@ func (app *workflow) start(ops []operation, newKey string) {
 				j.progress <- jobProgress{i, percent}
 			}, ask)
 			if err != nil {
-				err = &opError{index: i, err: err}
-				break
+				return &opError{index: i, err: err}
+			}
+			return nil
+		}
+		var err error
+		switch {
+		case archive != "":
+			err = writeZip(ctx, archive, ops, execute)
+		case newKey != "":
+			err = execute(0, ops[0].args)
+		default:
+			for i, op := range ops {
+				err = execute(i, append(op.args, "-out", op.target))
+				if err != nil {
+					break
+				}
 			}
 		}
 		j.done <- err
@@ -482,18 +533,18 @@ func (j *job) overall() int {
 
 func (j *job) describe() string {
 	if j.newKey != "" {
-		return "Creating your key…"
+		return uiText("Creating your key…")
 	}
 	op := j.operations[j.current.index]
-	verb := "Encrypting"
+	verb := uiText("Encrypting")
 	if op.decrypt {
-		verb = "Checking and decrypting"
+		verb = uiText("Checking and decrypting")
 	}
 	where := filepath.Base(op.source)
 	if len(j.operations) > 1 {
-		where = fmt.Sprintf("%d of %d: %s", j.current.index+1, len(j.operations), where)
+		where = uiFormat("%d of %d: %s", j.current.index+1, len(j.operations), where)
 	}
-	return fmt.Sprintf("%s %s… %d%%", verb, where, j.overall())
+	return uiFormat("%s %s… %d%%", verb, where, j.overall())
 }
 
 // poll runs on the UI thread on a timer and moves the current job forward.
@@ -537,33 +588,38 @@ func (app *workflow) finish(j *job, err error) {
 		completed = failed.index
 	}
 	kept := ""
-	if completed > 0 && completed < len(j.operations) {
-		kept = fmt.Sprintf(" %d of %d items had already finished and were saved.", completed, len(j.operations))
+	if j.archive == "" && completed > 0 && completed < len(j.operations) {
+		kept = uiFormat(" %d of %d items had already finished and were saved.", completed, len(j.operations))
 		app.items = app.items[completed:]
 	}
 	switch {
 	case errors.Is(err, context.Canceled):
-		app.say(toneGuide, "Cancelled. Nothing else was saved."+kept)
+		app.say(toneGuide, uiText("Cancelled. Nothing else was saved.")+kept)
 	case err != nil:
 		what := ""
 		if j.newKey == "" && failed != nil {
 			what = filepath.Base(j.operations[failed.index].source) + ": "
 		}
-		app.say(toneError, "Something went wrong. "+what+friendly(err)+kept)
+		app.say(toneError, uiText("Something went wrong. ")+what+friendly(err)+kept)
 	case j.newKey != "":
 		app.useKey(j.newKey)
-		app.say(toneSuccess, "Your new key "+filepath.Base(j.newKey)+" is ready and selected. Keep a backup copy somewhere safe, such as a USB drive. Without the key and its passphrase, your files cannot be recovered.")
+		app.say(toneSuccess, uiFormat("Your new key %s is ready and selected. Keep a backup copy somewhere safe, such as a USB drive. Without the key and its passphrase, your files cannot be recovered.", filepath.Base(j.newKey)))
+	case j.archive != "":
+		app.clearItems()
+		app.say(toneSuccess, uiFormat("Saved %d encrypted items in %s.", len(j.operations), j.archive))
 	default:
-		app.items = nil
+		app.clearItems()
 		op := j.operations[0]
-		verb := "encrypted"
+		single := "Done! %s was encrypted and saved as %s in %s."
+		batch := "Done! %d items were encrypted and saved in %s."
 		if op.decrypt {
-			verb = "decrypted"
+			single = "Done! %s was decrypted and saved as %s in %s."
+			batch = "Done! %d items were decrypted and saved in %s."
 		}
 		if len(j.operations) == 1 {
-			app.say(toneSuccess, fmt.Sprintf("Done! %s was %s and saved as %s in %s.", filepath.Base(op.source), verb, filepath.Base(op.target), filepath.Dir(op.target)))
+			app.say(toneSuccess, uiFormat(single, filepath.Base(op.source), filepath.Base(op.target), filepath.Dir(op.target)))
 		} else {
-			app.say(toneSuccess, fmt.Sprintf("Done! %d items were %s and saved in %s.", len(j.operations), verb, filepath.Dir(op.target)))
+			app.say(toneSuccess, uiFormat(batch, len(j.operations), filepath.Dir(op.target)))
 		}
 	}
 }
@@ -572,15 +628,15 @@ func (app *workflow) finish(j *job, err error) {
 func friendly(err error) string {
 	switch {
 	case errors.Is(err, container.ErrInvalidKeyFile):
-		return "The passphrase is incorrect, or the file chosen is not a key file."
+		return uiText("The passphrase is incorrect, or the file chosen is not a key file.")
 	case errors.Is(err, container.ErrInvalid), errors.Is(err, container.ErrEnvelopeKey):
-		return "This file could not be decrypted. It may have been encrypted with a different key, or it may be damaged."
+		return uiText("This file could not be decrypted. It may have been encrypted with a different key, or it may be damaged.")
 	case errors.Is(err, fs.ErrExist):
-		return "A file with that name already exists. Existing files are never overwritten, so please choose a different name."
+		return uiText("A file with that name already exists. Existing files are never overwritten, so please choose a different name.")
 	case errors.Is(err, fs.ErrPermission):
-		return "Permission denied. Check that you are allowed to read the file and save in that folder."
+		return uiText("Permission denied. Check that you are allowed to read the file and save in that folder.")
 	case errors.Is(err, fs.ErrNotExist):
-		return "The file or folder could not be found. It may have been moved or deleted."
+		return uiText("The file or folder could not be found. It may have been moved or deleted.")
 	}
 	return sentence(err.Error())
 }
@@ -600,8 +656,11 @@ func sentence(text string) string {
 // the confirmation matches. ok reports whether the passphrase can be used.
 func passphraseStatus(passphrase, confirmation []byte) (rules []container.PassphraseRequirement, ok bool) {
 	rules = container.CheckPassphrase(passphrase)
+	for i := range rules {
+		rules[i].Label = uiText(rules[i].Label)
+	}
 	rules = append(rules, container.PassphraseRequirement{
-		Label: "Both passphrases match",
+		Label: uiText("Both passphrases match"),
 		Met:   len(confirmation) > 0 && string(passphrase) == string(confirmation),
 	})
 	ok = container.ValidatePassphrase(passphrase) == nil
@@ -615,9 +674,9 @@ const createIntro = "Choose a passphrase to protect your new key. You will need 
 
 func unlockMessage(keyName string, retry bool) string {
 	if retry {
-		return "That passphrase is incorrect. Please try again. Passphrases are case-sensitive, so check that Caps Lock is off."
+		return uiText("That passphrase is incorrect. Please try again. Passphrases are case-sensitive, so check that Caps Lock is off.")
 	}
-	return "Enter the passphrase for " + keyName + "."
+	return uiFormat("Enter the passphrase for %s.", keyName)
 }
 
 func rememberPath() string {

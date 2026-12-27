@@ -128,8 +128,22 @@ func TestBatchFileOperations(t *testing.T) {
 	for _, args := range [][]string{
 		{"keygen", "-out", key},
 		{"encrypt-batch", "-key", key, "-out", encrypted, "--", first, second},
-		{"decrypt-batch", "-key", key, "-out", restored, "--", filepath.Join(encrypted, "first.eaf"), filepath.Join(encrypted, "second.eaf")},
+		{"verify", "-key", key, "-in", filepath.Join(encrypted, "first-en")},
+		{"decrypt-batch", "-key", key, "-out", restored, "--", filepath.Join(encrypted, "first-en"), filepath.Join(encrypted, "second-en")},
 	} {
+		if args[0] == "decrypt-batch" {
+			path := filepath.Join(encrypted, "first-en")
+			renamed := filepath.Join(encrypted, "first.anything")
+			if err := os.Rename(path, renamed); err != nil {
+				t.Fatal(err)
+			}
+			if err := run([]string{"verify", "-key", key, "-in", renamed}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(renamed, path); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := run(args); err != nil {
 			t.Fatal(err)
 		}

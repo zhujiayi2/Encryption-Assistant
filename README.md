@@ -1,6 +1,6 @@
 # Encryption Assistant
 
-Offline file encryption, decryption and integrity checking. The desktop app and the command line both use the EAF v2 file format. Desktop operations show progress and can be cancelled.
+Offline file encryption, decryption and integrity checking. The desktop app and the command line both use the EAF v3 file format. Desktop operations show progress and can be cancelled. Use v0.3.3 to open ciphertext created by earlier releases. Existing keys also work with v0.4.0.
 
 | Platform | Architecture | Release format |
 |---|---|---|
@@ -15,9 +15,11 @@ Offline file encryption, decryption and integrity checking. The desktop app and 
 
 Open Encryption Assistant and follow the three numbered steps:
 
+The desktop app follows your system display language. It supports English and Simplified Chinese, and uses English for other languages.
+
 1. **Your key.** Click **Choose key…** to use an existing key, or **Create new key…** the first time. The app remembers the key you used last.
 2. **Your files.** Click **Add files…** or **Add folder…**, or drag files and folders into the window.
-3. **Encrypt or decrypt.** **Encrypt** saves a locked `.eaf` copy. **Decrypt** restores the original from an `.eaf` file. Original files are never changed, and existing files are never overwritten.
+3. **Encrypt or decrypt.** **Encrypt** adds `-en` before the original extension, for example `report-en.pdf`. If you add multiple new files on your second file selection, you can save all the encrypted copies in one ZIP. Extract the encrypted copies from the ZIP before decrypting them. Use **Decrypt** in Encryption Assistant to open it. Decryption removes `-en` from the suggested output name. For other names it appends `.decrypted`. Original files are never changed, and existing files are never overwritten.
 
 When you process several items at once, the app asks once for a folder to save the results in, and asks for your passphrase only once.
 
@@ -40,9 +42,9 @@ To use the app, open **Encryption Assistant**. The command-line tool is for scri
 
 ```sh
 encryption-assistant keygen -protect -out archive.key
-encryption-assistant encrypt -key archive.key -in report.zip -out report.zip.eaf
-encryption-assistant verify -key archive.key -in report.zip.eaf
-encryption-assistant decrypt -key archive.key -in report.zip.eaf -out report-restored.zip
+encryption-assistant encrypt -key archive.key -in report.zip -out report-en.zip
+encryption-assistant verify -key archive.key -in report-en.zip
+encryption-assistant decrypt -key archive.key -in report-en.zip -out report-restored.zip
 ```
 
 | Command | Purpose |
@@ -62,7 +64,7 @@ encryption-assistant decrypt -key archive.key -in report.zip.eaf -out report-res
 - **File encryption** · AES-256-GCM, HKDF-SHA-256, 1 MiB chunks. The header and chunk numbers are authenticated.
 - **Key files** · Random raw keys, or keys wrapped with an Argon2id-derived passphrase key. Protected keys are unlocked in a desktop passphrase window or an interactive terminal. The desktop app always creates protected keys.
 - **Saving output** · Results are published only after verification, and never replace existing files. Where the platform cannot publish atomically, the app creates the file exclusively and copies into it. Linux prefers anonymous staging.
-- **Container overhead** · A 32-byte header and a 16-byte authentication tag per chunk. The EAF v2 header records the original length; the padded envelope preview reveals only a length range.
+- **Container overhead** · A 32-byte header and a 16-byte authentication tag per chunk. The EAF v3 header records the original length; the padded envelope preview reveals only a length range.
 - **Threat model** · Protects encrypted files at rest from anyone without the key. Keys, decrypted data and the computer itself must be protected separately. A forced shutdown can leave a named staging file behind.
 
 ## Updates

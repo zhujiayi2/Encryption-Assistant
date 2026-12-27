@@ -149,6 +149,8 @@ plist = {
     "CFBundleExecutable": "EncryptionAssistant",
     "CFBundleIconFile": "AppIcon",
     "CFBundleIdentifier": "app.encryption-assistant.desktop",
+    "CFBundleDevelopmentRegion": "en",
+    "CFBundleLocalizations": ["en", "zh-Hans"],
     "CFBundleName": "Encryption Assistant",
     "CFBundleDisplayName": "Encryption Assistant",
     "CFBundlePackageType": "APPL",

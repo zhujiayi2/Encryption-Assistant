@@ -239,6 +239,11 @@ func systemDPI() int32 {
 }
 
 func runWindow(app *workflow) error {
+	// GetUserDefaultUILanguage reports the display language, not the region.
+	languageID, _, _ := kernel.NewProc("GetUserDefaultUILanguage").Call()
+	if languageID&0x3ff == 0x04 { // LANG_CHINESE
+		uiLanguage = "zh"
+	}
 	w, err := openWindow(app)
 	if err != nil {
 		return err
@@ -306,7 +311,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 			if paths := droppedWindows(wp); paths != nil {
 				app.drop(paths)
 			} else {
-				app.say(toneError, fmt.Sprintf("You can drop up to %d items at a time.", maxItems))
+				app.say(toneError, uiFormat("You can drop up to %d items at a time.", maxItems))
 			}
 			return 0
 		case wmTimer:
@@ -335,7 +340,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 			return 1
 		case wmClose:
 			if app.busy() {
-				app.say(toneBusy, "Please wait for the current task to finish, or click Cancel first.")
+				app.say(toneBusy, uiText("Please wait for the current task to finish, or click Cancel first."))
 				return 0
 			}
 		case wmDestroy:
@@ -356,7 +361,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 	frame := winRect{Right: width, Bottom: height}
 	user.NewProc("AdjustWindowRectEx").Call(uintptr(unsafe.Pointer(&frame)), style, 0, 0x10)
 	create := user.NewProc("CreateWindowExW")
-	handle, _, err := create.Call(0x10, uintptr(unsafe.Pointer(class.ClassName)), uintptr(unsafe.Pointer(wide(appTitle))), style,
+	handle, _, err := create.Call(0x10, uintptr(unsafe.Pointer(class.ClassName)), uintptr(unsafe.Pointer(wide(uiText(appTitle)))), style,
 		0x80000000, 0x80000000, uintptr(frame.Right-frame.Left), uintptr(frame.Bottom-frame.Top), 0, 0, instance, 0)
 	if handle == 0 {
 		return nil, fmt.Errorf("could not create the window: %w", err)
@@ -386,10 +391,10 @@ func (w *winWindow) layout() {
 		return w.control(w.handle, "STATIC", text, ssNoPrefix|style, x, y, width, height, 0, font, p)
 	}
 	button := func(index int, x, y, width, height int32, style uintptr) {
-		w.controls[index] = w.control(w.handle, "BUTTON", buttonLabels[index], wsTabStop|style, x, y, width, height,
+		w.controls[index] = w.control(w.handle, "BUTTON", uiText(buttonLabels[index]), wsTabStop|style, x, y, width, height,
 			uintptr(100+index), body, paint{w.brush(colourCard), colourText})
 	}
-	label(appTitle, 24, 18, 552, 40, w.font("title", 19, 700), paint{w.brush(colourBackground), colourText}, 0)
+	label(uiText(appTitle), 24, 18, 552, 40, w.font("title", 19, 700), paint{w.brush(colourBackground), colourText}, 0)
 
 	section := func(top, height int32, heading, hint string, hintTop int32) {
 		w.cards = append(w.cards, winRect{w.s(24), w.s(top), w.s(576), w.s(top + height)})
@@ -398,20 +403,20 @@ func (w *winWindow) layout() {
 			label(hint, 42, top+hintTop, 516, 20, w.font("hint", 8, 400), muted, 0)
 		}
 	}
-	section(70, 136, keyHeading, "", 0)
+	section(70, 136, uiText(keyHeading), "", 0)
 	w.keyName = label("", 42, 106, 516, 22, w.font("name", 11, 600), card, ssEndEllipsis)
 	w.keyDetail = label("", 42, 130, 516, 20, body, muted, ssPathEllipsis)
 	button(buttonChooseKey, 42, 156, 128, 32, 0)
 	button(buttonCreateKey, 178, 156, 150, 32, 0)
 
-	section(220, 164, filesHeading, filesHint, 132)
+	section(220, 164, uiText(filesHeading), uiText(filesHint), 132)
 	w.filesName = label("", 42, 256, 516, 22, w.font("name", 11, 600), card, ssEndEllipsis)
 	w.filesDetail = label("", 42, 280, 516, 20, body, muted, ssEndEllipsis)
 	button(buttonAddFiles, 42, 306, 112, 32, 0)
 	button(buttonAddFolder, 162, 306, 120, 32, 0)
 	button(buttonClear, 290, 306, 104, 32, 0)
 
-	section(398, 104, actionHeading, "", 0)
+	section(398, 104, uiText(actionHeading), "", 0)
 	button(buttonEncrypt, 42, 436, 140, 40, bsOwner)
 	send(w.controls[buttonEncrypt], wmSetFont, w.font("primary", 10, 600), 1)
 	button(buttonDecrypt, 192, 436, 140, 40, 0)
@@ -419,7 +424,7 @@ func (w *winWindow) layout() {
 
 	w.banner = winRect{w.s(24), w.s(516), w.s(576), w.s(608)}
 	w.status = label("", 40, 528, 400, 56, body, paint{0, colourText}, 0)
-	w.controls[buttonCancel] = w.control(w.handle, "BUTTON", buttonLabels[buttonCancel], wsTabStop, 464, 538, 96, 32,
+	w.controls[buttonCancel] = w.control(w.handle, "BUTTON", uiText(buttonLabels[buttonCancel]), wsTabStop, 464, 538, 96, 32,
 		100+buttonCancel, body, paint{0, colourText})
 	w.progress = w.control(w.handle, "msctls_progress32", "", 0, 40, 590, 400, 8, 0, 0, paint{})
 }
@@ -465,7 +470,7 @@ func (w *winWindow) drawPrimary(item *drawItem) {
 	gdi.NewProc("SetBkMode").Call(item.DC, 1)
 	gdi.NewProc("SetTextColor").Call(item.DC, uintptr(rgb(255, 255, 255)))
 	old, _, _ := gdi.NewProc("SelectObject").Call(item.DC, w.font("primary", 10, 600))
-	text := buttonLabels[buttonEncrypt]
+	text := uiText(buttonLabels[buttonEncrypt])
 	user.NewProc("DrawTextW").Call(item.DC, uintptr(unsafe.Pointer(wide(text))), ^uintptr(0), uintptr(unsafe.Pointer(&item.Rect)), 0x1|0x4|0x20)
 	gdi.NewProc("SelectObject").Call(item.DC, old)
 	if item.ItemState&0x10 != 0 { // focused
@@ -545,7 +550,7 @@ func (w *winWindow) fileDialog(title, dir, name string, save, multiple bool) []s
 	if ext := filepath.Ext(name); save && len(ext) > 1 {
 		// Name the file type so that Windows keeps the extension, even when
 		// Explorer hides extensions and the person retypes the name.
-		label := strings.ToUpper(ext[1:]) + " file (*" + ext + ")\x00*" + ext + "\x00All files (*.*)\x00*.*\x00\x00"
+		label := uiFormat("%s file (*%s)", strings.ToUpper(ext[1:]), ext) + "\x00*" + ext + "\x00" + uiText("All files (*.*)") + "\x00*.*\x00\x00"
 		filter := utf16.Encode([]rune(label))
 		options.Filter = &filter[0]
 		options.FilterIndex = 1
@@ -634,10 +639,10 @@ func (w *winWindow) pickFolder(title, start string) string {
 	}
 	defer com(dialog, 2) // Release
 	var options uint32
-	com(dialog, 10, uintptr(unsafe.Pointer(&options)))              // GetOptions
-	com(dialog, 9, uintptr(options|0x20|0x40))                      // SetOptions: pick folders, file system only
-	com(dialog, 17, uintptr(unsafe.Pointer(wide(title))))           // SetTitle
-	com(dialog, 18, uintptr(unsafe.Pointer(wide("Select folder")))) // SetOkButtonLabel
+	com(dialog, 10, uintptr(unsafe.Pointer(&options)))                      // GetOptions
+	com(dialog, 9, uintptr(options|0x20|0x40))                              // SetOptions: pick folders, file system only
+	com(dialog, 17, uintptr(unsafe.Pointer(wide(title))))                   // SetTitle
+	com(dialog, 18, uintptr(unsafe.Pointer(wide(uiText("Select folder"))))) // SetOkButtonLabel
 	if start != "" {
 		var folder uintptr
 		if hr, _, _ := shell.NewProc("SHCreateItemFromParsingName").Call(uintptr(unsafe.Pointer(wide(start))), 0, uintptr(unsafe.Pointer(&iidShellItem)), uintptr(unsafe.Pointer(&folder))); hr == 0 && folder != 0 {
@@ -676,15 +681,15 @@ type promptLayout struct {
 
 func (w *winWindow) unlock(keyName string, retry bool) ([]byte, error) {
 	return w.prompt(promptLayout{
-		title: "Unlock key", heading: "Unlock your key", message: unlockMessage(keyName, retry), warn: retry,
-		fields: []string{"Passphrase"}, accept: "Unlock",
+		title: uiText("Unlock key"), heading: uiText("Unlock your key"), message: unlockMessage(keyName, retry), warn: retry,
+		fields: []string{uiText("Passphrase")}, accept: uiText("Unlock"),
 	})
 }
 
 func (w *winWindow) create() ([]byte, error) {
 	return w.prompt(promptLayout{
-		title: "Create a passphrase", heading: "Protect your new key", message: createIntro,
-		fields: []string{"Passphrase", "Type it again to confirm"}, rules: true, accept: "Create key",
+		title: uiText("Create a passphrase"), heading: uiText("Protect your new key"), message: uiText(createIntro),
+		fields: []string{uiText("Passphrase"), uiText("Type it again to confirm")}, rules: true, accept: uiText("Create key"),
 	})
 }
 
@@ -757,7 +762,7 @@ func (w *winWindow) prompt(layout promptLayout) ([]byte, error) {
 	}
 	var ruleIndexes []int
 	if layout.rules {
-		items = append(items, placed{"STATIC", "Your passphrase needs:", ssNoPrefix, 22, y, width - 44, 18, 0, "bold"})
+		items = append(items, placed{"STATIC", uiText("Your passphrase needs:"), ssNoPrefix, 22, y, width - 44, 18, 0, "bold"})
 		y += 22
 		rules, _ := passphraseStatus(nil, nil)
 		for range rules {
@@ -767,9 +772,9 @@ func (w *winWindow) prompt(layout promptLayout) ([]byte, error) {
 		}
 		y += 6
 	}
-	items = append(items, placed{"BUTTON", "Show passphrase", wsTabStop | bsCheckbox, 22, y, 200, 22, 30, "body"})
+	items = append(items, placed{"BUTTON", uiText("Show passphrase"), wsTabStop | bsCheckbox, 22, y, 200, 22, 30, "body"})
 	y += 38
-	items = append(items, placed{"BUTTON", "Cancel", wsTabStop, width - 22 - 96 - 8 - 110, y, 96, 32, 2, "body"})
+	items = append(items, placed{"BUTTON", uiText("Cancel"), wsTabStop, width - 22 - 96 - 8 - 110, y, 96, 32, 2, "body"})
 	items = append(items, placed{"BUTTON", layout.accept, wsTabStop | bsDefault, width - 22 - 110, y, 110, 32, 1, "body"})
 	height := y + 32 + 20
 
@@ -962,4 +967,12 @@ func droppedWindows(drop uintptr) []string {
 		paths = append(paths, syscall.UTF16ToString(value))
 	}
 	return paths
+}
+
+func (w *winWindow) confirmZip() bool {
+	const yesNoDefaultNo = 0x104
+	const yes = 6
+	result, _, _ := user.NewProc("MessageBoxW").Call(w.handle,
+		uintptr(unsafe.Pointer(wide(uiText(zipQuestion)))), uintptr(unsafe.Pointer(wide(uiText(zipTitle)))), yesNoDefaultNo)
+	return result == yes
 }

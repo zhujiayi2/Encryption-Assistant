@@ -112,7 +112,7 @@ func FuzzVerify(f *testing.F) {
 	}
 	f.Add(seed.Bytes())
 	f.Add([]byte{})
-	f.Add([]byte("EAFENC2\n"))
+	f.Add([]byte(magic))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > 2*ChunkSize {
 			t.Skip()
@@ -124,8 +124,8 @@ func FuzzVerify(f *testing.F) {
 	})
 }
 
-func TestV2KnownAnswer(t *testing.T) {
-	archive, err := hex.DecodeString("454146454e43320a101112131415161718191a1b1c1d1e1f1c00000000000000e6beae79281bb9edcd5fb6c340198a0ba89b6e9bbea2d6ef7ddb0c9f19588ebac5569c121b1a04a554f54855")
+func TestV3KnownAnswer(t *testing.T) {
+	archive, err := hex.DecodeString("454146454e43330a101112131415161718191a1b1c1d1e1f1c0000000000000031aeeae4878953d23ab80cef00126e3cd72b9d340cc731ff75ad33ba0b369664222fd8c75a78225f7ed9cacd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestV2KnownAnswer(t *testing.T) {
 	for i := range key {
 		key[i] = byte(i)
 	}
-	plain := []byte("Encryption Assistant EAF v2\x00")
+	plain := []byte("Encryption Assistant EAF v3\x00")
 	var got bytes.Buffer
 	if err := process(&got, bytes.NewReader(plain), [headerSize]byte(archive[:headerSize]), uint64(len(plain)), key, true); err != nil || !bytes.Equal(got.Bytes(), archive[headerSize:]) {
 		t.Fatalf("encryption differs from independent vector: %v", err)
@@ -141,5 +141,21 @@ func TestV2KnownAnswer(t *testing.T) {
 	got.Reset()
 	if err := Decrypt(&got, bytes.NewReader(archive), key); err != nil || !bytes.Equal(got.Bytes(), plain) {
 		t.Fatalf("could not decrypt independent vector: %v", err)
+	}
+}
+
+func TestRejectPreviousContainer(t *testing.T) {
+	// Complete authenticated ciphertext from the previous format.
+	encoded, err := hex.DecodeString("454146454e43320a101112131415161718191a1b1c1d1e1f1c00000000000000e6beae79281bb9edcd5fb6c340198a0ba89b6e9bbea2d6ef7ddb0c9f19588ebac5569c121b1a04a554f54855")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var key Key
+	for i := range key {
+		key[i] = byte(i)
+	}
+	var restored bytes.Buffer
+	if err := Decrypt(&restored, bytes.NewReader(encoded), key); !errors.Is(err, ErrInvalid) || restored.Len() != 0 {
+		t.Fatalf("legacy ciphertext produced %d plaintext bytes, error: %v", restored.Len(), err)
 	}
 }

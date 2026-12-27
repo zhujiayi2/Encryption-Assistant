@@ -26,13 +26,13 @@ var version = "dev"
 const usage = `  encryption-assistant ui
   encryption-assistant keygen [-protect] -out file.key
   encryption-assistant keyprotect -key file.key -out protected.key
-  encryption-assistant encrypt -key file.key -in input -out output.eaf
-  encryption-assistant encrypt-envelope [-pad] -key file.key -in input -out output.eaf
-  encryption-assistant encrypt-dir -key file.key -in folder -out folder.tar.eaf
-  encryption-assistant decrypt -key file.key -in input.eaf -out output
-  encryption-assistant verify -key file.key -in input.eaf
+  encryption-assistant encrypt -key file.key -in report.pdf -out report-en.pdf
+  encryption-assistant encrypt-envelope [-pad] -key file.key -in report.pdf -out report-en.pdf
+  encryption-assistant encrypt-dir -key file.key -in folder -out folder-en.tar
+  encryption-assistant decrypt -key file.key -in report-en.pdf -out output
+  encryption-assistant verify -key file.key -in report-en.pdf
   encryption-assistant encrypt-batch -key file.key -out dir -- file1 file2
-  encryption-assistant decrypt-batch -key file.key -out dir -- file1.eaf file2.eaf
+  encryption-assistant decrypt-batch -key file.key -out dir -- file1-en file2-en
   encryption-assistant update -trust-key update.pub [-out update.zip]
 
 Starting without arguments opens the desktop app.
@@ -182,12 +182,9 @@ func runBatch(ctx context.Context, command string, inputs []string, destination 
 			return fmt.Errorf("input must be a regular file: %s", source)
 		}
 		name := filepath.Base(source)
-		target := name + ".eaf"
+		target := output.EncryptedName(name)
 		if command == "decrypt" {
-			target = name + ".decrypted"
-			if strings.HasSuffix(name, ".eaf") && len(name) > 4 {
-				target = strings.TrimSuffix(name, ".eaf")
-			}
+			target = output.DecryptedName(name)
 		}
 		if target == "." || target == ".." {
 			return fmt.Errorf("invalid batch output name: %s", target)
