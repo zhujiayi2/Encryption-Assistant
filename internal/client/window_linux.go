@@ -18,32 +18,20 @@ import (
 )
 
 const gtkCSS = `
-.ea-window { background-color: #f3f6fb; color: #19263b; }
-.ea-window label { color: #19263b; }
-.ea-title { font-size: 22pt; font-weight: 700; }
-.ea-icon { color: #ffffff; background-color: #2257cc; border-radius: 11px; padding: 9px; }
-.ea-window .ea-detail { color: #526279; font-size: 9.5pt; }
-.ea-window .ea-hint { color: #204b88; font-size: 9.5pt; background: #edf4ff; border: 1px dashed #b6cbea; border-radius: 7px; padding: 6px 9px; }
-.ea-card { background-color: #ffffff; border: 1px solid #dce5f0; border-radius: 12px; padding: 14px 16px; }
+.ea-title { font-size: 20pt; font-weight: 700; }
+.ea-icon { color: #ffffff; background-color: #2257cc; border-radius: 9px; padding: 8px; }
+.ea-detail { color: alpha(@theme_fg_color, 0.72); font-size: 10pt; }
+.ea-hint { color: @theme_fg_color; font-size: 10pt; background: alpha(@theme_fg_color, 0.065); border-radius: 5px; padding: 6px 10px; }
+.ea-card { background-color: transparent; border: 1px solid alpha(@theme_fg_color, 0.16); border-radius: 8px; padding: 16px; }
 .ea-heading { font-weight: 700; font-size: 12pt; }
-.ea-name { font-weight: 700; }
-.ea-file-list { border: 1px solid #dce5f0; border-radius: 8px; background-color: #f8faff; }
-.ea-file-list treeview { font-size: 11pt; }
-.ea-file-list header button { border-radius: 0; }
-.ea-window button { background: #ffffff; color: #23334b; border: 1px solid #cbd8ea; border-radius: 9px; padding: 4px 11px; font-size: 11pt; font-weight: 600; box-shadow: none; text-shadow: none; }
-.ea-window button label { color: inherit; }
-.ea-window button:hover { background: #eaf2ff; }
-.ea-window button:disabled { background: #edf1f7; color: #526279; }
-.ea-window button.suggested-action { background: #2257cc; color: #ffffff; border-color: #2257cc; }
-.ea-window button.suggested-action:hover { background: #1845ae; }
-.ea-window button.suggested-action:disabled { background: #e0eaff; color: #4a5e83; border-color: #cbd8ea; }
-.ea-window button.ea-big { padding: 6px 20px; font-size: 12pt; }
+.ea-name { font-weight: 600; font-size: 11pt; }
+.ea-file-list { border: 1px solid alpha(@theme_fg_color, 0.16); }
+.ea-file-list header button:disabled label { color: @theme_fg_color; }
+.ea-file-list treeview, .ea-control, .ea-naming, .ea-combo button { font-size: 11pt; }
 .ea-status { border-radius: 9px; padding: 10px 13px; }
-.ea-message-text { font-size: 12pt; }
-.ea-success .ea-message-text { color: #166534; }
-.ea-error .ea-message-text { color: #991b1b; }
-.ea-guide { background-color: #e8effb; }
-.ea-busy { background-color: #e8eef7; }
+.ea-message-text { font-size: 11pt; }
+.ea-guide { background-color: alpha(@theme_fg_color, 0.065); }
+.ea-busy { background-color: alpha(@theme_fg_color, 0.065); }
 .ea-success { background-color: alpha(#2ec27e, 0.16); }
 .ea-error { background-color: alpha(#e01b24, 0.14); }
 .ea-rule-met { color: #26a269; }
@@ -115,6 +103,7 @@ type gtkAPI struct {
 	pack                    func(uintptr, uintptr, int32, int32, uint32)
 	packEnd                 func(uintptr, uintptr, int32, int32, uint32)
 	labelNew                func(string) uintptr
+	labelFor                func(uintptr, uintptr)
 	setText                 func(uintptr, string)
 	wrap                    func(uintptr, int32)
 	xalign                  func(uintptr, float32)
@@ -131,6 +120,7 @@ type gtkAPI struct {
 	setVisible              func(uintptr, int32)
 	noShowAll               func(uintptr, int32)
 	halign, valign          func(uintptr, int32)
+	sizeRequest             func(uintptr, int32, int32)
 	fraction                func(uintptr, float64)
 	progressNew             func() uintptr
 	containerAdd            func(uintptr, uintptr)
@@ -212,6 +202,7 @@ func (g *gtkAPI) bindings() []binding {
 		{"gtk_widget_set_tooltip_text", &g.tooltip},
 		{"gtk_box_new", &g.boxNew}, {"gtk_box_pack_start", &g.pack}, {"gtk_box_pack_end", &g.packEnd},
 		{"gtk_label_new", &g.labelNew}, {"gtk_label_set_text", &g.setText},
+		{"gtk_label_set_mnemonic_widget", &g.labelFor},
 		{"gtk_label_set_line_wrap", &g.wrap}, {"gtk_label_set_xalign", &g.xalign},
 		{"gtk_label_set_max_width_chars", &g.maxWidth}, {"gtk_button_new_with_label", &g.buttonNew},
 		{"gtk_button_set_label", &g.buttonLabel},
@@ -221,6 +212,7 @@ func (g *gtkAPI) bindings() []binding {
 		{"gtk_style_context_remove_class", &g.removeClass}, {"gtk_widget_set_sensitive", &g.setSensitive},
 		{"gtk_widget_set_visible", &g.setVisible}, {"gtk_widget_set_no_show_all", &g.noShowAll},
 		{"gtk_widget_set_halign", &g.halign}, {"gtk_widget_set_valign", &g.valign},
+		{"gtk_widget_set_size_request", &g.sizeRequest},
 		{"gtk_progress_bar_set_fraction", &g.fraction},
 		{"gtk_progress_bar_new", &g.progressNew}, {"gtk_container_add", &g.containerAdd},
 		{"gtk_container_set_border_width", &g.border}, {"g_signal_connect_data", &g.connect}, {"strlen", &g.length},
@@ -277,6 +269,7 @@ func runWindow(app *workflow) error {
 		windowSize  func(uintptr, int32, int32)
 		position    func(uintptr, int32)
 		timeout     func(uint32, uintptr, uintptr) uint32
+		idle        func(uintptr, uintptr) uint32
 		mainLoop    func()
 		quit        func()
 		cssNew      func() uintptr
@@ -294,7 +287,7 @@ func runWindow(app *workflow) error {
 	list := append(w.gtk.bindings(),
 		binding{"gtk_init_check", &initCheck}, binding{"gtk_window_new", &windowNew},
 		binding{"gtk_window_set_default_size", &windowSize}, binding{"gtk_window_set_position", &position},
-		binding{"g_timeout_add", &timeout}, binding{"gtk_main", &mainLoop}, binding{"gtk_main_quit", &quit},
+		binding{"g_timeout_add", &timeout}, binding{"g_idle_add", &idle}, binding{"gtk_main", &mainLoop}, binding{"gtk_main_quit", &quit},
 		binding{"gtk_css_provider_new", &cssNew}, binding{"gtk_css_provider_load_from_data", &cssLoad},
 		binding{"gdk_screen_get_default", &screen},
 		binding{"gtk_style_context_add_provider_for_screen", &addProvider},
@@ -319,32 +312,15 @@ func runWindow(app *workflow) error {
 	w.window = windowNew(0)
 	g.windowTitle(w.window, appTitle)
 	iconName(w.window, "encryption-assistant")
-	if loader := iconLoader("png", 0); loader != 0 {
-		written := iconWrite(loader, &iconPNG[0], uintptr(len(iconPNG)), 0)
-		if iconFinish(loader, 0) != 0 && written != 0 {
-			iconSet(w.window, iconPixbuf(loader))
-		}
-		g.unref(loader)
-	}
-	windowSize(w.window, 680, 650)
+	windowSize(w.window, desktopWidth, desktopHeight)
 	position(w.window, 1)
 	w.class(w.window, "ea-window")
 	if err := registerGTKDrop(w, app); err != nil {
 		return err
 	}
-	w.changedCallback = purego.NewCallback(func(_, _ uintptr) {
-		if w.onChanged != nil {
-			w.onChanged()
-		}
-	})
-	w.toggledCallback = purego.NewCallback(func(_, _ uintptr) {
-		if w.onToggled != nil {
-			w.onToggled()
-		}
-	})
 
 	root := g.boxNew(1, 12)
-	g.border(root, 24)
+	g.border(root, windowInset)
 	g.containerAdd(w.window, root)
 
 	header := g.boxNew(0, 12)
@@ -361,8 +337,14 @@ func runWindow(app *workflow) error {
 		}
 		app.action(int(index), w.selectedFiles()...)
 	})
+	sizeButton := func(b uintptr) {
+		w.class(b, "ea-control")
+		g.sizeRequest(b, -1, controlHeight)
+		g.valign(b, 3) // GTK_ALIGN_CENTER
+	}
 	button := func(row uintptr, index int, classes ...string) {
 		b := g.buttonNew(buttonLabels[index])
+		sizeButton(b)
 		for _, c := range classes {
 			w.class(b, c)
 		}
@@ -371,18 +353,18 @@ func runWindow(app *workflow) error {
 		w.controls[index] = b
 	}
 
-	card := func(heading string, expand int32) uintptr {
-		body := g.boxNew(1, 8)
+	card := func(expand int32) uintptr {
+		body := g.boxNew(1, controlGap)
 		w.class(body, "ea-card")
 		g.pack(root, body, expand, 1, 0)
-		g.pack(body, w.label(heading, "ea-heading"), 0, 0, 0)
 		return body
 	}
-	keyCard := card(keyHeading, 0)
-	keyRow := g.boxNew(0, 8)
+	keyCard := card(0)
+	keyRow := g.boxNew(0, controlGap)
 	g.pack(keyCard, keyRow, 0, 0, 0)
-	keyText := g.boxNew(1, 2)
+	keyText := g.boxNew(1, 3)
 	g.pack(keyRow, keyText, 1, 1, 0)
+	g.pack(keyText, w.label(keyHeading, "ea-heading"), 0, 0, 0)
 	w.keyName = w.label("", "ea-name")
 	w.keyDetail = w.label("", "ea-detail")
 	for _, label := range []uintptr{w.keyName, w.keyDetail} {
@@ -394,11 +376,14 @@ func runWindow(app *workflow) error {
 	button(keyRow, buttonChooseKey)
 	button(keyRow, buttonCreateKey)
 
-	filesCard := card(filesHeading, 1)
-	filesRow := g.boxNew(0, 8)
+	filesCard := card(1)
+	filesRow := g.boxNew(0, controlGap)
 	g.pack(filesCard, filesRow, 0, 0, 0)
+	filesText := g.boxNew(1, 3)
+	g.pack(filesRow, filesText, 1, 1, 0)
+	g.pack(filesText, w.label(filesHeading, "ea-heading"), 0, 0, 0)
 	w.filesName = w.label("", "ea-detail")
-	g.pack(filesRow, w.filesName, 1, 1, 0)
+	g.pack(filesText, w.filesName, 0, 0, 0)
 	button(filesRow, buttonAddFiles)
 	button(filesRow, buttonAddFolder)
 	g.pack(filesCard, w.label(filesHint, "ea-hint"), 0, 0, 0)
@@ -429,11 +414,12 @@ func runWindow(app *workflow) error {
 	g.containerAdd(scroll, w.fileList)
 	g.pack(filesCard, scroll, 1, 1, 0)
 
-	listActions := g.boxNew(0, 8)
+	listActions := g.boxNew(0, controlGap)
 	g.halign(listActions, 2)
 	g.pack(filesCard, listActions, 0, 0, 0)
 	button(listActions, buttonClear)
-	w.removeButton = g.buttonNew("Remove selected")
+	w.removeButton = g.buttonNew(removeSelectedLabel)
+	sizeButton(w.removeButton)
 	g.pack(listActions, w.removeButton, 0, 0, 0)
 	g.connect(w.removeButton, "clicked", purego.NewCallback(func(_, _ uintptr) {
 		app.removeItems(w.selectedFiles()...)
@@ -442,20 +428,28 @@ func runWindow(app *workflow) error {
 		w.updateSelection()
 	}), 0, 0, 0)
 
-	actionRow := g.boxNew(0, 10)
+	actionRow := g.boxNew(0, controlGap)
 	g.pack(root, actionRow, 0, 0, 0)
-	g.pack(actionRow, w.label(namingLabel, ""), 0, 0, 0)
+	label := w.label(namingLabel, "ea-naming")
+	g.valign(label, 3)
+	g.pack(actionRow, label, 0, 0, 0)
 	w.naming = g.comboNew()
+	g.labelFor(label, w.naming)
+	w.class(w.naming, "ea-combo")
+	g.valign(w.naming, 3)
+	g.sizeRequest(w.naming, namingWidth, controlHeight)
 	for _, choice := range namingChoices {
 		g.comboAppend(w.naming, choice)
 	}
 	g.comboSet(w.naming, 0)
-	g.tooltip(w.naming, "Applies to encryption. Original names are visible on the encrypted copies.")
+	g.tooltip(w.naming, namingHelp)
 	g.pack(actionRow, w.naming, 0, 0, 0)
-	actions := g.boxNew(0, 10)
+	actions := g.boxNew(0, controlGap)
 	g.packEnd(actionRow, actions, 0, 0, 0)
-	button(actions, buttonDecrypt, "ea-big")
-	button(actions, buttonEncrypt, "suggested-action", "ea-big")
+	button(actions, buttonDecrypt)
+	button(actions, buttonEncrypt, "suggested-action")
+	g.sizeRequest(w.controls[buttonDecrypt], 120, actionHeight)
+	g.sizeRequest(w.controls[buttonEncrypt], 120, actionHeight)
 
 	w.statusBox = g.boxNew(1, 8)
 	w.class(w.statusBox, "ea-status")
@@ -466,7 +460,7 @@ func runWindow(app *workflow) error {
 	g.maxWidth(w.status, 90)
 	g.pack(statusRow, w.status, 1, 1, 0)
 	cancel := g.buttonNew(buttonLabels[buttonCancel])
-	w.class(cancel, "destructive-action")
+	sizeButton(cancel)
 	g.connect(cancel, "clicked", click, uintptr(buttonCancel), 0, 0)
 	g.noShowAll(cancel, 1)
 	g.packEnd(statusRow, cancel, 0, 0, 0)
@@ -491,8 +485,19 @@ func runWindow(app *workflow) error {
 	}), 0)
 	g.showAll(w.statusBox)
 	g.noShowAll(w.statusBox, 1)
-	app.refresh()
+	app.showInitialState()
 	g.showAll(w.window)
+	// GTK queues layout and redraw before idle callbacks.
+	idle(purego.NewCallback(func(_ uintptr) int32 {
+		if loader := iconLoader("png", 0); loader != 0 {
+			written := iconWrite(loader, &iconPNG[0], uintptr(len(iconPNG)), 0)
+			if iconFinish(loader, 0) != 0 && written != 0 {
+				iconSet(w.window, iconPixbuf(loader))
+			}
+			g.unref(loader)
+		}
+		return 0
+	}), 0)
 	mainLoop()
 	return nil
 }
@@ -678,6 +683,18 @@ type passphraseDialog struct {
 }
 
 func (w *gtkWindow) newPassphraseDialog(title, heading, message, accept string, fields []string) *passphraseDialog {
+	if w.changedCallback == 0 {
+		w.changedCallback = purego.NewCallback(func(_, _ uintptr) {
+			if w.onChanged != nil {
+				w.onChanged()
+			}
+		})
+		w.toggledCallback = purego.NewCallback(func(_, _ uintptr) {
+			if w.onToggled != nil {
+				w.onToggled()
+			}
+		})
+	}
 	g := &w.gtk
 	d := &passphraseDialog{dialog: g.dialogNew()}
 	g.windowTitle(d.dialog, title)

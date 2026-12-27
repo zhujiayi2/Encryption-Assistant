@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.4
+
+- Use native desktop buttons and a consistent layout across Windows, macOS and Linux. Align the output filename label and menu.
+- Rename the default output option to **Random names**.
+- Reduce first-window drawing on Windows and defer secondary icon or dialog setup on Linux and macOS.
+
 ## 0.5.3
 
 - Windows redraws the app at the current monitor's DPI and loads appropriately sized icons. The desktop layout adapts when resized or maximised.

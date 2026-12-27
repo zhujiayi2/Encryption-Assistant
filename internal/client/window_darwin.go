@@ -90,8 +90,12 @@ func registerClasses(app *workflow) error {
 			return app.drop(paths)
 		}},
 	})
-	if err != nil {
-		return err
+	return err
+}
+
+func registerPassphraseDelegate() error {
+	if fieldDelegate != 0 {
+		return nil
 	}
 	delegate, err := objc.RegisterClass("EAPassphraseDelegate", objc.GetClass("NSObject"), nil, nil, []objc.MethodDef{
 		{Cmd: selector("controlTextDidChange:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
@@ -150,7 +154,7 @@ func runWindow(app *workflow) error {
 	send(defaults, "setVolatileDomain:forName:", domain, ns("NSArgumentDomain"))
 	application := send(class("NSApplication"), "sharedApplication")
 	send(application, "setActivationPolicy:", 0)
-	const width, height = 680.0, 656.0
+	const width, height = float64(desktopWidth), float64(desktopHeight)
 	window := send(send(class("NSWindow"), "alloc"), "initWithContentRect:styleMask:backing:defer:",
 		frame(0, 0, width, height), uint64(15), uint64(2), false)
 	if window == 0 {
@@ -158,7 +162,7 @@ func runWindow(app *workflow) error {
 	}
 	send(window, "setTitle:", ns(appTitle))
 	send(window, "setReleasedWhenClosed:", false)
-	send(window, "setContentMinSize:", dimensions{width, 560})
+	send(window, "setContentMinSize:", dimensions{width, desktopMinHeight})
 	send(window, "center")
 	if err := registerClasses(app); err != nil {
 		return err
@@ -193,13 +197,6 @@ func runWindow(app *workflow) error {
 		}},
 		{Cmd: selector("tableViewSelectionDidChange:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
 			w.updateSelection()
-		}},
-		{Cmd: selector("mouseEntered:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
-			hover := send(colour("systemBlueColor"), "blendedColorWithFraction:ofColor:", 0.24, colour("blackColor"))
-			send(w.controls[buttonEncrypt], "setBezelColor:", hover)
-		}},
-		{Cmd: selector("mouseExited:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
-			send(w.controls[buttonEncrypt], "setBezelColor:", colour("systemBlueColor"))
 		}},
 		{Cmd: selector("tick:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { app.poll() }},
 		{Cmd: selector("windowShouldClose:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) bool {
@@ -247,19 +244,19 @@ func runWindow(app *workflow) error {
 	body := systemFont(13, 0)
 	primary, secondary := colour("labelColor"), colour("secondaryLabelColor")
 	cardFill, cardBorder := colour("controlBackgroundColor"), colour("separatorColor")
-	icon := send(send(class("NSImageView"), "alloc"), "initWithFrame:", frame(24, 24, 38, 38))
+	icon := send(send(class("NSImageView"), "alloc"), "initWithFrame:", frame(windowInset, 24, 36, 36))
 	symbol := send(class("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", ns("lock.shield.fill"), ns(""))
 	send(icon, "setImage:", symbol)
 	send(icon, "setContentTintColor:", colour("systemBlueColor"))
 	send(root, "addSubview:", icon)
 	send(icon, "release")
-	addLabel(root, appTitle, frame(72, 24, 584, 38), systemFont(25, 0.45), primary, false)
+	addLabel(root, appTitle, frame(72, 26, 624, 32), systemFont(25, 0.4), primary, false)
 
 	newButton := func(index int, label string, bounds rect) objc.ID {
 		b := send(class("NSButton"), "buttonWithTitle:target:action:", ns(label), target, selector("action:"))
 		send(b, "setTag:", index)
 		send(b, "setBezelStyle:", 1) // NSBezelStyleRounded
-		send(b, "setFont:", systemFont(14, 0.25))
+		send(b, "setFont:", body)
 		send(b, "setFrame:", bounds)
 		send(root, "addSubview:", b)
 		return b
@@ -269,31 +266,31 @@ func runWindow(app *workflow) error {
 		autoresize(w.controls[index], mask)
 	}
 	section := func(top, h float64, heading string, mask uint64) {
-		autoresize(addBox(root, frame(24, top, 632, h), cardFill, cardBorder), mask)
-		addLabel(root, heading, frame(44, top+14, 280, 21), systemFont(15, 0.35), primary, false)
+		autoresize(addBox(root, frame(windowInset, top, desktopWidth-2*windowInset, h), cardFill, cardBorder), mask)
+		addLabel(root, heading, frame(40, top+13, 280, 22), systemFont(15, 0.35), primary, false)
 	}
-	section(72, 104, keyHeading, growWidth)
-	w.keyName = addLabel(root, "", frame(44, 113, 302, 20), systemFont(13, 0.25), primary, false)
-	w.keyDetail = addLabel(root, "", frame(44, 137, 302, 18), body, secondary, false)
+	section(76, 96, keyHeading, growWidth)
+	w.keyName = addLabel(root, "", frame(contentInset, 114, 352, 20), systemFont(13, 0.25), primary, false)
+	w.keyDetail = addLabel(root, "", frame(contentInset, 136, 352, 20), body, secondary, false)
 	autoresize(w.keyName, growWidth)
 	autoresize(w.keyDetail, growWidth)
-	button(buttonChooseKey, 359, 110, 124, 34, anchorRight)
-	button(buttonCreateKey, 491, 110, 145, 34, anchorRight)
+	button(buttonChooseKey, 398, 111, 126, controlHeight, anchorRight)
+	button(buttonCreateKey, 532, 111, 148, controlHeight, anchorRight)
 
-	section(190, 310, filesHeading, growWidth|growHeight)
-	w.filesName = addLabel(root, "", frame(44, 233, 230, 20), body, secondary, false)
-	button(buttonAddFiles, 380, 211, 138, 34, anchorRight)
-	button(buttonAddFolder, 522, 211, 114, 34, anchorRight)
-	autoresize(addBox(root, frame(44, 252, 592, 29), tint("systemBlueColor", 0.09), tint("systemBlueColor", 0.16)), growWidth)
-	autoresize(addLabel(root, filesHint, frame(54, 258, 572, 18), systemFont(12, 0.1), colour("systemBlueColor"), false), growWidth)
-	w.fileList = send(send(class("NSScrollView"), "alloc"), "initWithFrame:", frame(44, 288, 592, 155))
+	section(184, 324, filesHeading, growWidth|growHeight)
+	w.filesName = addLabel(root, "", frame(40, 220, 308, 20), body, secondary, false)
+	button(buttonAddFiles, 404, 199, 144, controlHeight, anchorRight)
+	button(buttonAddFolder, 556, 199, 124, controlHeight, anchorRight)
+	autoresize(addBox(root, frame(contentInset, 247, 640, 28), tint("systemBlueColor", 0.09), tint("systemBlueColor", 0.16)), growWidth)
+	autoresize(addLabel(root, filesHint, frame(50, 253, 620, 18), body, primary, false), growWidth)
+	w.fileList = send(send(class("NSScrollView"), "alloc"), "initWithFrame:", frame(contentInset, 284, 640, 164))
 	send(w.fileList, "setHasVerticalScroller:", true)
 	send(w.fileList, "setHasHorizontalScroller:", true)
 	send(w.fileList, "setScrollerStyle:", 0) // legacy scrollers remain visible when needed
 	send(w.fileList, "setAutohidesScrollers:", true)
 	send(w.fileList, "setBorderType:", 1)
 	send(w.fileList, "setBackgroundColor:", colour("textBackgroundColor"))
-	w.fileTable = send(send(class("NSTableView"), "alloc"), "initWithFrame:", frame(0, 0, 592, 155))
+	w.fileTable = send(send(class("NSTableView"), "alloc"), "initWithFrame:", frame(0, 0, 640, 164))
 	send(w.fileTable, "setColumnAutoresizingStyle:", 0)
 	send(w.fileTable, "setAllowsColumnReordering:", false)
 	send(w.fileTable, "setAllowsMultipleSelection:", true)
@@ -314,48 +311,52 @@ func runWindow(app *workflow) error {
 	send(root, "addSubview:", w.fileList)
 	send(w.fileTable, "release")
 	send(w.fileList, "release")
-	button(buttonClear, 403, 451, 91, 32, anchorRight|anchorBottom)
-	w.removeButton = newButton(buttonCount, "Remove selected", frame(498, 451, 138, 32))
+	button(buttonClear, 424, 458, 100, controlHeight, anchorRight|anchorBottom)
+	w.removeButton = newButton(buttonCount, removeSelectedLabel, frame(532, 458, 148, controlHeight))
 	autoresize(w.removeButton, anchorRight|anchorBottom)
 
-	autoresize(addLabel(root, namingLabel, frame(24, 525, 109, 20), body, primary, false), anchorBottom)
-	w.naming = send(send(class("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", frame(137, 519, 208, 32), false)
+	alignActionControl := func(control objc.ID, x, width float64) {
+		height := objc.Send[dimensions](control, selector("fittingSize")).Height
+		if height <= 0 || height > actionHeight {
+			height = actionHeight
+		}
+		send(control, "setFrame:", frame(x, actionTop+(actionHeight-height)/2, width, height))
+		autoresize(control, anchorBottom)
+	}
+	label := addLabel(root, namingLabel, frame(windowInset, actionTop, 132, actionHeight), body, primary, false)
+	alignActionControl(label, windowInset, 132)
+	w.naming = send(send(class("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", frame(156, actionTop, namingWidth, actionHeight), false)
 	for _, choice := range namingChoices {
 		send(w.naming, "addItemWithTitle:", ns(choice))
 	}
 	send(w.naming, "selectItemAtIndex:", 0)
-	send(w.naming, "setToolTip:", ns("Applies to encryption. Original names are visible on the encrypted copies."))
-	autoresize(w.naming, anchorBottom)
+	send(w.naming, "setFont:", body)
+	send(w.naming, "setToolTip:", ns(namingHelp))
+	send(w.naming, "setAccessibilityLabel:", ns(namingLabel))
+	alignActionControl(w.naming, 156, namingWidth)
 	send(root, "addSubview:", w.naming)
 	send(w.naming, "release")
 
-	button(buttonDecrypt, 408, 516, 116, 38, anchorRight|anchorBottom)
-	button(buttonEncrypt, 532, 516, 124, 38, anchorRight|anchorBottom)
-	encrypt := w.controls[buttonEncrypt]
-	send(encrypt, "setKeyEquivalent:", ns("\r"))
-	send(encrypt, "setFont:", systemFont(15, 0.35))
-	send(encrypt, "setBezelColor:", colour("systemBlueColor"))
-	tracking := send(send(class("NSTrackingArea"), "alloc"), "initWithRect:options:owner:userInfo:",
-		frame(0, 0, 0, 0), uint64(0x200|0x20|0x1), target, objc.ID(0))
-	send(encrypt, "addTrackingArea:", tracking)
-	send(tracking, "release")
+	button(buttonDecrypt, 448, actionTop, 120, actionHeight, anchorRight|anchorBottom)
+	button(buttonEncrypt, 576, actionTop, 120, actionHeight, anchorRight|anchorBottom)
+	send(w.controls[buttonEncrypt], "setKeyEquivalent:", ns("\r"))
 
-	w.banner = addBox(root, frame(24, 572, 632, 60), tint("systemBlueColor", 0.12), tint("systemBlueColor", 0.12))
+	w.banner = addBox(root, frame(windowInset, 576, 672, 60), tint("systemBlueColor", 0.12), tint("systemBlueColor", 0.12))
 	autoresize(w.banner, growWidth|anchorBottom)
-	w.status = addLabel(root, "", frame(40, 582, 600, 40), systemFont(15, 0.15), primary, true)
+	w.status = addLabel(root, "", frame(40, 586, 640, 40), body, primary, true)
 	autoresize(w.status, growWidth|anchorBottom)
-	button(buttonCancel, 550, 581, 90, 32, anchorRight|anchorBottom)
+	button(buttonCancel, 584, 583, 96, controlHeight, anchorRight|anchorBottom)
 	w.progress = send(class("NSProgressIndicator"), "new")
 	send(w.progress, "setStyle:", 0)
 	send(w.progress, "setIndeterminate:", false)
 	send(w.progress, "setMinValue:", 0.0)
 	send(w.progress, "setMaxValue:", 100.0)
-	send(w.progress, "setFrame:", frame(40, 616, 600, 7))
+	send(w.progress, "setFrame:", frame(40, 620, 640, 7))
 	autoresize(w.progress, growWidth|anchorBottom)
 	send(root, "addSubview:", w.progress)
 
 	app.window = w
-	app.refresh()
+	app.showInitialState()
 	send(class("NSTimer"), "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:",
 		float64(0.07), target, selector("tick:"), objc.ID(0), true)
 	send(window, "makeKeyAndOrderFront:", objc.ID(0))
@@ -440,7 +441,7 @@ func (w *macWindow) render(v view) {
 	banner := objc.Send[rect](w.banner, selector("frame"))
 	width, available := banner.Size.Width-32, 52.0
 	if busy {
-		width, available = width-110, 36
+		width, available = width-108, 36
 	}
 	size := objc.Send[dimensions](send(w.status, "cell"), selector("cellSizeForBounds:"), frame(0, 0, width, available))
 	height := min(available, size.Height+2)
@@ -544,6 +545,9 @@ func newAlert(heading, message, accept string, warn bool) objc.ID {
 }
 
 func (w *macWindow) unlock(keyName string, retry bool) ([]byte, error) {
+	if err := registerPassphraseDelegate(); err != nil {
+		return nil, err
+	}
 	alert := newAlert("Unlock your key", unlockMessage(keyName, retry), "Unlock", retry)
 	defer send(alert, "release")
 	accessory := newView(300, 24)
@@ -571,6 +575,9 @@ func (w *macWindow) create() ([]byte, error) {
 }
 
 func (w *macWindow) createOnce() ([]byte, bool, error) {
+	if err := registerPassphraseDelegate(); err != nil {
+		return nil, false, err
+	}
 	alert := newAlert("Protect your new key", createIntro, "Create key", false)
 	defer send(alert, "release")
 	const width = 320.0

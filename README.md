@@ -25,7 +25,7 @@ Open Encryption Assistant.
 
 1. **Your key.** Click **Choose key…** to use an existing key, or **Create new key…** to create one. The suggested name is `private.key`. The app remembers the key you used last.
 2. **Your files.** Click **Add files…** or **Add folder…**, or drag files and folders into the window. The table shows each item's name, size, modification time and location. Use Ctrl-click (Command-click on macOS) to select individual rows, or Shift-click to select a range. Click **Remove selected** to take those rows out of the list. With no rows selected, **Encrypt** and **Decrypt** process the entire list.
-3. **Output filenames.** Choose **Random office names** to save encrypted copies with names such as `Memo-4827160359.pdf`, or **Keep original names** to leave their names visible. Both choices keep file extensions. With **Keep original names**, an encrypted folder uses its name followed by `.enc`.
+3. **Output filenames.** Choose **Random names** to save encrypted copies with names such as `Memo-4827160359.pdf`, or **Keep original names** to leave their names visible. Both choices keep file extensions. With **Keep original names**, an encrypted folder uses its name followed by `.enc`.
 4. **Encrypt or decrypt.** When encrypting multiple items, choose whether to save the encrypted copies in a single ZIP. **Output filenames** applies to the ZIP entries. Extract the entries before decrypting them. Choose a destination folder for decryption. The original name is restored after verification. A folder decrypts to a TAR archive with its original folder name. Existing files are never overwritten.
 
 When you process several items at once, the app asks once for a folder to save the results in, and asks for your passphrase only once.

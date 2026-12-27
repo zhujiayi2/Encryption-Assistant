@@ -40,6 +40,24 @@ const (
 	zipQuestion = "Save the encrypted copies in one ZIP archive?"
 )
 
+// The desktop layouts use logical units and leave control rendering to the
+// platform. The file table takes the space added when the window grows.
+const (
+	desktopWidth     = 720
+	desktopHeight    = 660
+	desktopMinHeight = 560
+	windowInset      = 24
+	contentInset     = windowInset + 16
+	controlGap       = 8
+	controlHeight    = 34
+
+	actionTop           = 524
+	actionHeight        = 36
+	namingWidth         = 208
+	removeSelectedLabel = "Remove selected"
+	namingHelp          = "Applies to encryption. Original names are visible on the encrypted copies."
+)
+
 // Buttons, in the order every platform creates them.
 const (
 	buttonChooseKey = iota
@@ -90,7 +108,7 @@ type fileRow struct {
 
 const namingLabel = "Output filenames"
 
-var namingChoices = [...]string{"Random office names", "Keep original names"}
+var namingChoices = [...]string{"Random names", "Keep original names"}
 
 var fileHeadings = [...]string{"Name", "Size", "Date modified", "Location"}
 
@@ -247,6 +265,24 @@ func Run(run func(context.Context, []string, func(int), func(string) ([]byte, er
 func (app *workflow) busy() bool { return app.job != nil }
 
 func (app *workflow) refresh() { app.render(app.view()) }
+
+func (app *workflow) showInitialState() {
+	app.restoreInitialKey()
+	app.refresh()
+}
+
+func (app *workflow) restoreInitialKey() bool {
+	select {
+	case key := <-app.initialKey:
+		app.initialKey = nil
+		if key != "" {
+			app.key = key
+			return true
+		}
+	default:
+	}
+	return false
+}
 
 func (app *workflow) say(t tone, text string) {
 	app.tone, app.status = t, text
@@ -666,14 +702,8 @@ func (j *job) describe() string {
 func (app *workflow) poll() {
 	j := app.job
 	if j == nil {
-		select {
-		case key := <-app.initialKey:
-			app.initialKey = nil
-			if key != "" {
-				app.key = key
-				app.refresh()
-			}
-		default:
+		if app.restoreInitialKey() {
+			app.refresh()
 		}
 		return
 	}

@@ -25,13 +25,13 @@ var (
 )
 
 const (
-	wsChild, wsVisible, wsTabStop  = 0x40000000, 0x10000000, 0x00010000
-	ssNoPrefix, ssEndEllipsis      = 0x80, 0x4000
-	ssPathEllipsis                 = 0x8000
-	bsDefault, bsCheckbox, bsOwner = 0x1, 0x3, 0xB
+	wsChild, wsVisible, wsTabStop = 0x40000000, 0x10000000, 0x00010000
+	ssNoPrefix, ssEndEllipsis     = 0x80, 0x4000
+	ssPathEllipsis, ssCenterImage = 0x8000, 0x200
+	bsDefault, bsCheckbox         = 0x1, 0x3
 
 	wmDestroy, wmPaint, wmClose = 0x0002, 0x000F, 0x0010
-	wmSetFont, wmDrawItem       = 0x0030, 0x002B
+	wmSetFont                   = 0x0030
 	wmNotify                    = 0x004E
 	wmCommand, wmTimer          = 0x0111, 0x0113
 	wmCtlColorBtn               = 0x0135
@@ -43,18 +43,16 @@ const (
 func rgb(r, g, b uint32) uint32 { return r | g<<8 | b<<16 }
 
 var (
-	colourBackground  = rgb(243, 246, 251)
-	colourCard        = rgb(255, 255, 255)
-	colourBorder      = rgb(220, 229, 240)
-	colourAccent      = rgb(37, 99, 235)
-	colourHint        = rgb(237, 244, 255)
-	colourAccentDown  = rgb(29, 78, 186)
-	colourAccentHover = rgb(32, 83, 208)
-	colourText        = rgb(31, 41, 55)
-	colourMuted       = rgb(82, 98, 121)
-	colourGood        = rgb(21, 128, 61)
-	colourBad         = rgb(185, 28, 28)
-	toneColours       = map[tone]uint32{
+	colourBackground = rgb(243, 246, 251)
+	colourCard       = rgb(255, 255, 255)
+	colourBorder     = rgb(220, 229, 240)
+	colourHint       = rgb(237, 244, 255)
+	colourAccentDown = rgb(29, 78, 186)
+	colourText       = rgb(31, 41, 55)
+	colourMuted      = rgb(82, 98, 121)
+	colourGood       = rgb(21, 128, 61)
+	colourBad        = rgb(185, 28, 28)
+	toneColours      = map[tone]uint32{
 		toneGuide: rgb(232, 240, 254), toneBusy: rgb(234, 236, 239),
 		toneSuccess: rgb(220, 245, 231), toneError: rgb(253, 228, 228),
 	}
@@ -64,8 +62,6 @@ type winRect struct{ Left, Top, Right, Bottom int32 }
 type winPoint struct{ X, Y int32 }
 
 const (
-	mainWidth    = 680
-	mainHeight   = 656
 	mainStyle    = 0x00CF0000 // overlapped window with resizing and maximising
 	mainExStyle  = 0x10       // WS_EX_ACCEPTFILES
 	wmDPIChanged = 0x02E0
@@ -149,13 +145,6 @@ type listItem struct {
 	Group                        int32
 }
 
-type drawItem struct {
-	CtlType, CtlID, ItemID, ItemAction, ItemState uint32
-	Item, DC                                      uintptr
-	Rect                                          winRect
-	Data                                          uintptr
-}
-
 type openFileName struct {
 	Size                         uint32
 	Owner, Instance              uintptr
@@ -200,6 +189,8 @@ type winWindow struct {
 	brushes                 map[uint32]uintptr
 	placements              []winControl
 	extraWidth, extraHeight int32
+	layoutDPI               int32
+	statusBusy              bool
 
 	keyName, keyDetail, filesName, fileList           uintptr
 	files                                             []fileRow
@@ -207,8 +198,6 @@ type winWindow struct {
 	status, progress, naming                          uintptr
 	controls                                          [buttonCount]uintptr
 	icon, fallbackIcon, removeButton, controlSubclass uintptr
-	hovered                                           uintptr
-	buttons                                           map[uintptr]winButton
 	cards                                             []winRect
 	banner                                            winRect
 	bannerVisible                                     bool
@@ -220,11 +209,6 @@ type winWindow struct {
 	promptProc    uintptr
 	promptClass   bool
 	promptHandler func(uintptr, uint32, uintptr, uintptr) uintptr
-}
-
-type winButton struct {
-	label   string
-	primary bool
 }
 
 func wide(text string) *uint16 {
@@ -363,7 +347,6 @@ func runWindow(app *workflow) error {
 	}
 	handle := w.handle
 	user.NewProc("ShowWindow").Call(handle, 5)
-	user.NewProc("UpdateWindow").Call(handle)
 	var message winMessage
 	getMessage := user.NewProc("GetMessageW")
 	dialogMessage := user.NewProc("IsDialogMessageW")
@@ -411,9 +394,8 @@ func openWindow(app *workflow) (*winWindow, error) {
 	icon, smallIcon := appIcons(instance)
 	defWindow := user.NewProc("DefWindowProcW")
 	w := &winWindow{app: app, instance: instance, dpi: dpi, fallbackIcon: icon, fonts: map[winFontKey]uintptr{}, brushes: map[uint32]uintptr{},
-		buttons: map[uintptr]winButton{},
 		painted: map[uintptr]paint{}, texts: map[uintptr]string{}}
-	w.controlSubclass = syscall.NewCallback(w.controlMessage)
+	w.controlSubclass = syscall.NewCallback(w.fileListMessage)
 	callback := syscall.NewCallback(func(handle uintptr, msg uint32, wp, lp uintptr) uintptr {
 		switch msg {
 		case wmCommand:
@@ -453,7 +435,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 			return 0
 		case 0x0024: // WM_GETMINMAXINFO
 			info := at[[5]winPoint](&lp)
-			minimum := winRect{Right: w.s(mainWidth), Bottom: w.s(560)}
+			minimum := winRect{Right: w.s(desktopWidth), Bottom: w.s(desktopMinHeight)}
 			adjustWindow(&minimum, mainStyle, mainExStyle, w.dpi)
 			info[3] = winPoint{minimum.Right - minimum.Left, minimum.Bottom - minimum.Top}
 			return 0
@@ -476,7 +458,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 		case wmPrintClient:
 			w.paint(wp)
 			return 0
-		case wmCtlColorStatic, wmCtlColorBtn:
+		case wmCtlColorStatic:
 			if p, ok := w.painted[lp]; ok {
 				gdi.NewProc("SetTextColor").Call(wp, uintptr(p.colour))
 				gdi.NewProc("SetBkMode").Call(wp, 1)
@@ -484,10 +466,6 @@ func openWindow(app *workflow) (*winWindow, error) {
 					return w.brush(toneColours[w.tone])
 				}
 				return p.brush
-			}
-		case wmDrawItem:
-			if w.drawButton(at[drawItem](&lp)) {
-				return 1
 			}
 		case wmClose:
 			if app.busy() {
@@ -509,7 +487,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 	if atom, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
 		return nil, fmt.Errorf("could not register the window: %w", err)
 	}
-	frame := winRect{Right: w.s(mainWidth), Bottom: w.s(mainHeight)}
+	frame := winRect{Right: w.s(desktopWidth), Bottom: w.s(desktopHeight)}
 	adjustWindow(&frame, mainStyle, mainExStyle, dpi)
 	create := user.NewProc("CreateWindowExW")
 	handle, _, err := create.Call(mainExStyle, uintptr(unsafe.Pointer(class.ClassName)), uintptr(unsafe.Pointer(wide(appTitle))), mainStyle,
@@ -520,7 +498,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 	w.handle = handle
 	w.dpi = windowDPI(handle)
 	if w.dpi != dpi {
-		frame = winRect{Right: w.s(mainWidth), Bottom: w.s(mainHeight)}
+		frame = winRect{Right: w.s(desktopWidth), Bottom: w.s(desktopHeight)}
 		adjustWindow(&frame, mainStyle, mainExStyle, w.dpi)
 		user.NewProc("SetWindowPos").Call(handle, 0, 0, 0,
 			uintptr(frame.Right-frame.Left), uintptr(frame.Bottom-frame.Top), 0x16) // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
@@ -534,7 +512,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 		return nil, fmt.Errorf("could not create the file table")
 	}
 	w.relayout()
-	app.refresh()
+	app.showInitialState()
 	user.NewProc("SetTimer").Call(handle, 1, 70, 0)
 	return w, nil
 }
@@ -543,9 +521,11 @@ func (w *winWindow) control(class, text string, style uintptr, x, y, width, heig
 	c, _, _ := user.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(wide(class))), uintptr(unsafe.Pointer(wide(text))), wsChild|wsVisible|style,
 		uintptr(w.s(x)), uintptr(w.s(y)), uintptr(w.s(width)), uintptr(w.s(height)), w.handle, id, w.instance, 0)
 	if font.points != 0 {
-		send(c, wmSetFont, w.font(font, w.dpi), 1)
+		send(c, wmSetFont, w.font(font, w.dpi), 0)
 	}
-	w.painted[c] = p
+	if class == "STATIC" {
+		w.painted[c] = p
+	}
 	w.placements = append(w.placements, winControl{c, x, y, width, height, layout, font})
 	return c
 }
@@ -585,16 +565,23 @@ func (w *winWindow) releaseGraphics() {
 func (w *winWindow) relayout() {
 	var client winRect
 	user.NewProc("GetClientRect").Call(w.handle, uintptr(unsafe.Pointer(&client)))
-	dx, dy := client.Right-w.s(mainWidth), client.Bottom-w.s(mainHeight)
-	w.extraWidth, w.extraHeight = dx, dy
-	w.cards = []winRect{
-		{w.s(24), w.s(72), w.s(656) + dx, w.s(176)},
-		{w.s(24), w.s(190), w.s(656) + dx, w.s(500) + dy},
+	dx, dy := client.Right-w.s(desktopWidth), client.Bottom-w.s(desktopHeight)
+	if w.layoutDPI == w.dpi && w.extraWidth == dx && w.extraHeight == dy {
+		return
 	}
-	w.dropArea = winRect{w.s(44), w.s(254), w.s(636) + dx, w.s(281)}
-	w.banner = winRect{w.s(24), w.s(572) + dy, w.s(656) + dx, w.s(632) + dy}
-	move := user.NewProc("MoveWindow")
+	w.layoutDPI, w.extraWidth, w.extraHeight = w.dpi, dx, dy
+	w.cards = []winRect{
+		{w.s(windowInset), w.s(76), client.Right - w.s(windowInset), w.s(172)},
+		{w.s(windowInset), w.s(184), client.Right - w.s(windowInset), w.s(508) + dy},
+	}
+	w.dropArea = winRect{w.s(contentInset), w.s(247), client.Right - w.s(contentInset), w.s(275)}
+	w.banner = winRect{w.s(windowInset), w.s(576) + dy, client.Right - w.s(windowInset), w.s(636) + dy}
+	move := user.NewProc("SetWindowPos")
+	const deferRedraw = 0x1c // SWP_NOREDRAW | SWP_NOZORDER | SWP_NOACTIVATE
 	for _, c := range w.placements {
+		if c.handle == w.status {
+			continue
+		}
 		x, y, width, height := w.s(c.x), w.s(c.y), w.s(c.width), w.s(c.height)
 		if c.layout&winRight != 0 {
 			x += dx
@@ -608,64 +595,73 @@ func (w *winWindow) relayout() {
 		if c.layout&winTaller != 0 {
 			height += dy
 		}
-		move.Call(c.handle, uintptr(x), uintptr(y), uintptr(max(1, width)), uintptr(max(1, height)), 1)
+		if c.handle == w.naming {
+			// The combo box's height argument reserves space for its menu.
+			// Centre the closed field using the native control's actual height.
+			var bounds winRect
+			user.NewProc("GetWindowRect").Call(c.handle, uintptr(unsafe.Pointer(&bounds)))
+			y += (w.s(actionHeight) - (bounds.Bottom - bounds.Top)) / 2
+		}
+		move.Call(c.handle, 0, uintptr(x), uintptr(y), uintptr(max(1, width)), uintptr(max(1, height)), deferRedraw)
 	}
-	w.renderStatus(w.texts[w.status], w.app.busy())
-	user.NewProc("InvalidateRect").Call(w.handle, 0, 1)
+	if status := w.texts[w.status]; status != "" {
+		w.renderStatus(status, w.app.busy())
+	}
+	user.NewProc("RedrawWindow").Call(w.handle, 0, 0, 0x85) // RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN
 }
 
 func (w *winWindow) layout() {
-	body := winFont{9, 400}
+	body, buttonFont := winFont{10, 400}, winFont{11, 400}
 	card := paint{w.brush(colourCard), colourText}
 	muted := paint{card.brush, colourMuted}
+	header := paint{w.brush(colourBackground), colourText}
 	label := func(text string, x, y, width, height int32, font winFont, p paint, style uintptr, layout winLayout) uintptr {
 		return w.control("STATIC", text, ssNoPrefix|style, x, y, width, height, 0, font, p, layout)
 	}
-	button := func(index int, x, y, width, height int32, background uintptr, layout winLayout) {
-		label := buttonLabels[index]
-		c := w.control("BUTTON", label, wsTabStop|bsOwner, x, y, width, height,
-			uintptr(100+index), winFont{}, paint{background, colourText}, layout)
-		w.controls[index] = c
-		w.registerButton(c, label, index == buttonEncrypt)
+	button := func(index int, x, y, width, height int32, layout winLayout) {
+		style := uintptr(wsTabStop) // BS_PUSHBUTTON
+		if index == buttonEncrypt {
+			style |= bsDefault
+		}
+		w.controls[index] = w.control("BUTTON", buttonLabels[index], style, x, y, width, height,
+			uintptr(100+index), buttonFont, paint{}, layout)
 	}
-	header := paint{w.brush(colourBackground), colourText}
-	label(appTitle, 72, 22, 584, 39, winFont{21, 700}, header, 0, winWider)
-	label(keyHeading, 44, 86, 280, 22, winFont{11, 700}, card, 0, winFixed)
-	w.keyName = label("", 44, 113, 302, 21, winFont{10, 600}, card, ssEndEllipsis, winWider)
-	w.keyDetail = label("", 44, 137, 302, 20, body, muted, ssPathEllipsis, winWider)
-	button(buttonChooseKey, 375, 111, 114, 34, card.brush, winRight)
-	button(buttonCreateKey, 497, 111, 139, 34, card.brush, winRight)
+	label(appTitle, 72, 24, 624, 36, winFont{20, 700}, header, ssCenterImage, winWider)
+	label(keyHeading, 40, 89, 280, 22, winFont{12, 600}, card, 0, winFixed)
+	w.keyName = label("", contentInset, 114, 352, 21, winFont{11, 600}, card, ssEndEllipsis, winWider)
+	w.keyDetail = label("", contentInset, 136, 352, 22, body, muted, ssPathEllipsis, winWider)
+	button(buttonChooseKey, 398, 111, 126, controlHeight, winRight)
+	button(buttonCreateKey, 532, 111, 148, controlHeight, winRight)
 
-	label(filesHeading, 44, 204, 280, 22, winFont{11, 700}, card, 0, winFixed)
-	w.filesName = label("", 44, 233, 230, 20, body, muted, 0, winWider)
-	button(buttonAddFiles, 383, 211, 133, 34, card.brush, winRight)
-	button(buttonAddFolder, 524, 211, 112, 34, card.brush, winRight)
-	label(filesHint, 52, 259, 576, 19, body, paint{w.brush(colourHint), colourAccentDown}, 0, winWider)
+	label(filesHeading, 40, 197, 280, 22, winFont{12, 600}, card, 0, winFixed)
+	w.filesName = label("", 40, 220, 308, 20, body, muted, 0, winWider)
+	button(buttonAddFiles, 404, 199, 144, controlHeight, winRight)
+	button(buttonAddFolder, 556, 199, 124, controlHeight, winRight)
+	label(filesHint, 50, 247, 620, 28, body, paint{w.brush(colourHint), colourAccentDown}, ssCenterImage, winWider)
 	const listStyle = 0x00800000 | 0x8000 | 0x8 | 1 // border, unsortable headers, show selection, report
-	w.fileList = w.control("SysListView32", "", wsTabStop|listStyle, 44, 288, 592, 155, 201, winFont{11, 400}, card, winWider|winTaller)
+	w.fileList = w.control("SysListView32", "", wsTabStop|listStyle, contentInset, 284, 640, 164, 201, winFont{11, 400}, card, winWider|winTaller)
 	send(w.fileList, 0x1036, 0, 0x10000|0x20) // LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT
 	for index, title := range fileHeadings {
 		column := listColumn{Mask: 0x2 | 0x4, Width: w.s(120), Text: wide(title)}
 		procSend.Call(w.fileList, 0x1061, uintptr(index), uintptr(unsafe.Pointer(&column))) // LVM_INSERTCOLUMNW
 	}
 	comctl.NewProc("SetWindowSubclass").Call(w.fileList, w.controlSubclass, 1, 0)
-	w.removeButton = w.control("BUTTON", "Remove selected", wsTabStop|bsOwner, 502, 451, 134, 32, 200, winFont{}, card, winRight|winBottom)
-	w.registerButton(w.removeButton, "Remove selected", false)
-	button(buttonClear, 403, 451, 91, 32, card.brush, winRight|winBottom)
+	button(buttonClear, 424, 458, 100, controlHeight, winRight|winBottom)
+	w.removeButton = w.control("BUTTON", removeSelectedLabel, wsTabStop, 532, 458, 148, controlHeight, 200, buttonFont, paint{}, winRight|winBottom)
 
-	label(namingLabel, 24, 525, 114, 25, winFont{11, 400}, header, 0, winBottom)
-	w.naming = w.control("COMBOBOX", "", wsTabStop|3, 142, 520, 211, 102, 202, winFont{11, 400}, header, winBottom)
+	label(namingLabel, windowInset, actionTop, 132, actionHeight, buttonFont, header, ssCenterImage, winBottom)
+	w.naming = w.control("COMBOBOX", "", wsTabStop|3, 156, actionTop, namingWidth, 120, 202, buttonFont, header, winBottom)
 	for _, choice := range namingChoices {
 		procSend.Call(w.naming, 0x0143, 0, uintptr(unsafe.Pointer(wide(choice)))) // CB_ADDSTRING
 	}
 	send(w.naming, 0x014E, 0, 0) // CB_SETCURSEL
 
-	button(buttonDecrypt, 411, 516, 112, 38, header.brush, winRight|winBottom)
-	button(buttonEncrypt, 533, 516, 123, 38, header.brush, winRight|winBottom)
+	button(buttonDecrypt, 448, actionTop, 120, actionHeight, winRight|winBottom)
+	button(buttonEncrypt, 576, actionTop, 120, actionHeight, winRight|winBottom)
 
-	w.status = label("", 40, 582, 600, 44, winFont{12, 500}, paint{0, colourText}, 0, winWider|winBottom)
-	button(buttonCancel, 550, 582, 90, 30, 0, winRight|winBottom)
-	w.progress = w.control("msctls_progress32", "", 0, 40, 616, 600, 7, 0, winFont{}, paint{}, winWider|winBottom)
+	w.status = label("", 40, 586, 640, 44, winFont{11, 400}, paint{0, colourText}, 0, winWider|winBottom)
+	button(buttonCancel, 584, 583, 96, controlHeight, winRight|winBottom)
+	w.progress = w.control("msctls_progress32", "", 0, 40, 620, 640, 7, 0, winFont{}, paint{}, winWider|winBottom)
 }
 
 func (w *winWindow) round(dc uintptr, r winRect, fill, border uint32, radius int32) {
@@ -696,7 +692,7 @@ func (w *winWindow) paint(dc uintptr) {
 	if icon == 0 {
 		icon = w.fallbackIcon
 	}
-	user.NewProc("DrawIconEx").Call(dc, uintptr(w.s(24)), uintptr(w.s(25)), icon, uintptr(w.s(36)), uintptr(w.s(36)), 0, 0, 3)
+	user.NewProc("DrawIconEx").Call(dc, uintptr(w.s(24)), uintptr(w.s(24)), icon, uintptr(w.s(36)), uintptr(w.s(36)), 0, 0, 3)
 	w.round(dc, w.dropArea, colourHint, colourHint, 6)
 	if w.bannerVisible {
 		colour := toneColours[w.tone]
@@ -704,101 +700,26 @@ func (w *winWindow) paint(dc uintptr) {
 	}
 }
 
-func (w *winWindow) registerButton(control uintptr, label string, primary bool) {
-	w.buttons[control] = winButton{label, primary}
-	comctl.NewProc("SetWindowSubclass").Call(control, w.controlSubclass, 1, 0)
-}
-
-func (w *winWindow) controlMessage(handle uintptr, msg uint32, wp, lp, id, _ uintptr) uintptr {
+func (w *winWindow) fileListMessage(handle uintptr, msg uint32, wp, lp, id, _ uintptr) uintptr {
 	switch msg {
-	case 0x0200: // WM_MOUSEMOVE
-		if _, ok := w.buttons[handle]; ok && w.hovered != handle {
-			previous := w.hovered
-			w.hovered = handle
-			if previous != 0 {
-				user.NewProc("InvalidateRect").Call(previous, 0, 0)
-			}
-			track := struct {
-				Size, Flags uint32
-				Handle      uintptr
-				HoverTime   uint32
-			}{Flags: 2, Handle: handle} // TME_LEAVE
-			track.Size = uint32(unsafe.Sizeof(track))
-			user.NewProc("TrackMouseEvent").Call(uintptr(unsafe.Pointer(&track)))
-			user.NewProc("InvalidateRect").Call(handle, 0, 0)
-		}
-	case 0x02A3: // WM_MOUSELEAVE
-		if w.hovered == handle {
-			w.hovered = 0
-			user.NewProc("InvalidateRect").Call(handle, 0, 0)
-		}
 	case 0x0100: // WM_KEYDOWN
-		if handle == w.fileList {
-			switch {
-			case wp == 0x2E: // Delete
-				w.removeSelected()
+		switch wp {
+		case 0x2E: // Delete
+			w.removeSelected()
+			return 0
+		case 'A':
+			state, _, _ := user.NewProc("GetKeyState").Call(0x11) // Control
+			if int16(state) < 0 {
+				item := listItem{State: 2, StateMask: 2}
+				procSend.Call(handle, 0x102B, ^uintptr(0), uintptr(unsafe.Pointer(&item)))
 				return 0
-			case wp == 'A':
-				state, _, _ := user.NewProc("GetKeyState").Call(0x11) // Control
-				if int16(state) < 0 {
-					item := listItem{State: 2, StateMask: 2}
-					procSend.Call(handle, 0x102B, ^uintptr(0), uintptr(unsafe.Pointer(&item)))
-					return 0
-				}
 			}
 		}
 	case 0x0082: // WM_NCDESTROY
-		delete(w.buttons, handle)
-		if w.hovered == handle {
-			w.hovered = 0
-		}
 		comctl.NewProc("RemoveWindowSubclass").Call(handle, w.controlSubclass, id)
 	}
 	result, _, _ := comctl.NewProc("DefSubclassProc").Call(handle, uintptr(msg), wp, lp)
 	return result
-}
-
-func (w *winWindow) drawButton(item *drawItem) bool {
-	button, ok := w.buttons[item.Item]
-	if !ok {
-		return false
-	}
-	fill, border, text := colourCard, rgb(198, 211, 229), colourText
-	hover, pressed := colourHint, rgb(218, 231, 254)
-	if button.primary {
-		fill, border, text = colourAccent, colourAccent, colourCard
-		hover, pressed = colourAccentHover, colourAccentDown
-	}
-	switch {
-	case item.ItemState&4 != 0:
-		fill, border, text = rgb(234, 240, 248), colourBorder, colourMuted
-	case item.ItemState&1 != 0: // pressed
-		fill = pressed
-	case w.hovered == item.Item:
-		fill = hover
-	}
-	background := w.painted[item.Item].brush
-	if background == 0 {
-		background = w.brush(toneColours[w.tone])
-	}
-	user.NewProc("FillRect").Call(item.DC, uintptr(unsafe.Pointer(&item.Rect)), background)
-	w.round(item.DC, item.Rect, fill, border, 14)
-	gdi.NewProc("SetBkMode").Call(item.DC, 1)
-	gdi.NewProc("SetTextColor").Call(item.DC, uintptr(text))
-	points := 11.0
-	if button.primary {
-		points = 12
-	}
-	old, _, _ := gdi.NewProc("SelectObject").Call(item.DC, w.font(winFont{points, 600}, w.dpi))
-	user.NewProc("DrawTextW").Call(item.DC, uintptr(unsafe.Pointer(wide(button.label))), ^uintptr(0), uintptr(unsafe.Pointer(&item.Rect)), 0x1|0x4|0x20|0x800)
-	gdi.NewProc("SelectObject").Call(item.DC, old)
-	if item.ItemState&0x10 != 0 { // focused
-		focus := item.Rect
-		inset := w.s(3)
-		focus.Left, focus.Top, focus.Right, focus.Bottom = focus.Left+inset, focus.Top+inset, focus.Right-inset, focus.Bottom-inset
-		user.NewProc("DrawFocusRect").Call(item.DC, uintptr(unsafe.Pointer(&focus)))
-	}
-	return true
 }
 
 func (w *winWindow) setText(control uintptr, text string) {
@@ -897,22 +818,22 @@ func (w *winWindow) sizeFileColumns(files []fileRow) {
 }
 
 func (w *winWindow) renderStatus(text string, busy bool) {
-	width, available := w.s(600), w.s(52)
+	width, available := w.s(640), w.s(52)
 	if busy {
-		width, available = w.s(490), w.s(36)
+		width, available = w.s(532), w.s(36)
 	}
 	width += w.extraWidth
 	bounds := winRect{Right: width}
 	dc, _, _ := user.NewProc("GetDC").Call(w.status)
 	if dc != 0 {
 		selectObject := gdi.NewProc("SelectObject")
-		old, _, _ := selectObject.Call(dc, w.font(winFont{12, 500}, w.dpi))
+		old, _, _ := selectObject.Call(dc, w.font(winFont{11, 400}, w.dpi))
 		user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(wide(text))), ^uintptr(0), uintptr(unsafe.Pointer(&bounds)), 0x400|0x10|0x800) // DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX
 		selectObject.Call(dc, old)
 		user.NewProc("ReleaseDC").Call(w.status, dc)
 	}
 	height := min(available, bounds.Bottom)
-	top := w.s(576) + w.extraHeight + (available-height)/2
+	top := w.s(580) + w.extraHeight + (available-height)/2
 	user.NewProc("MoveWindow").Call(w.status, uintptr(w.s(40)), uintptr(top), uintptr(width), uintptr(height), 1)
 	w.setText(w.status, text)
 }
@@ -921,11 +842,7 @@ func (w *winWindow) render(v view) {
 	w.setText(w.keyName, v.keyName)
 	w.setText(w.keyDetail, v.keyDetail)
 	if (len(w.files) == 0) != (len(v.files) == 0) {
-		control := w.controls[buttonAddFiles]
-		label := v.addFilesLabel()
-		w.buttons[control] = winButton{label: label}
-		w.setText(control, label)
-		user.NewProc("InvalidateRect").Call(control, 0, 0)
+		w.setText(w.controls[buttonAddFiles], v.addFilesLabel())
 	}
 	if !slices.Equal(w.files, v.files) {
 		w.renderFiles(v.files)
@@ -952,7 +869,11 @@ func (w *winWindow) render(v view) {
 		user.NewProc("InvalidateRect").Call(w.handle, uintptr(unsafe.Pointer(&w.banner)), 1)
 		user.NewProc("InvalidateRect").Call(w.controls[buttonCancel], 0, 1)
 	}
-	w.renderStatus(v.status, v.progress >= 0)
+	busy := v.progress >= 0
+	if w.texts[w.status] != v.status || w.statusBusy != busy {
+		w.renderStatus(v.status, busy)
+		w.statusBusy = busy
+	}
 	w.updateSelection()
 	for _, c := range []uintptr{w.keyName, w.filesName, w.status} {
 		user.NewProc("InvalidateRect").Call(c, 0, 1)
