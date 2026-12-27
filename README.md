@@ -21,10 +21,10 @@ Encryption Assistant encrypts, verifies and restores files locally. The desktop 
 
 ## Using the desktop app
 
-Open Encryption Assistant and follow the three numbered steps:
+Open Encryption Assistant.
 
 1. **Your key.** Click **Choose key…** to use an existing key, or **Create new key…** the first time. The app remembers the key you used last.
-2. **Your files.** Click **Add files…** or **Add folder…**, or drag files and folders into the window.
+2. **Your files.** Click **Add files…** or **Add folder…**, or drag files and folders into the window. The scrollable list shows every selected item and its location.
 3. **Encrypt or decrypt.** Encryption uses an English office filename with a random numeric suffix, for example `Memo-4827160359.pdf` for a PDF. The original extension stays visible. The original name is encrypted and restored after verification. Choose a destination folder when decrypting. When you click **Encrypt** with multiple items selected, choose whether to save the encrypted copies in one ZIP. Extract the copies before decrypting them. A folder decrypts to a TAR archive with its original folder name. Existing files are never overwritten.
 
 When you process several items at once, the app asks once for a folder to save the results in, and asks for your passphrase only once.
@@ -33,7 +33,7 @@ When you process several items at once, the app asks once for a folder to save t
 
 New keys are protected with a passphrase. It must have:
 
-- at least 16 characters
+- at least 12 characters
 - an uppercase letter (A-Z)
 - a lowercase letter (a-z)
 - a special character, e.g. `! @ # $ % & *` (digits and spaces do not count)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
@@ -16,10 +17,11 @@ func init() {
 }
 
 type macWindow struct {
-	app                                        *workflow
-	keyName, keyDetail, filesName, filesDetail objc.ID
-	status, banner, progress                   objc.ID
-	controls                                   [buttonCount]objc.ID
+	app                                     *workflow
+	keyName, keyDetail, filesName, fileList objc.ID
+	files                                   []fileRow
+	status, banner, progress                objc.ID
+	controls                                [buttonCount]objc.ID
 }
 
 type point struct{ X, Y float64 }
@@ -146,7 +148,7 @@ func runWindow(app *workflow) error {
 	send(defaults, "setVolatileDomain:forName:", domain, ns("NSArgumentDomain"))
 	application := send(class("NSApplication"), "sharedApplication")
 	send(application, "setActivationPolicy:", 0)
-	const width, height = 600.0, 628.0
+	const width, height = 680.0, 656.0
 	window := send(send(class("NSWindow"), "alloc"), "initWithContentRect:styleMask:backing:defer:",
 		frame(0, 0, width, height), uint64(7), uint64(2), false)
 	if window == 0 {
@@ -206,7 +208,13 @@ func runWindow(app *workflow) error {
 	body := systemFont(13, 0)
 	primary, secondary := colour("labelColor"), colour("secondaryLabelColor")
 	cardFill, cardBorder := colour("controlBackgroundColor"), colour("separatorColor")
-	addLabel(root, appTitle, frame(24, 18, 552, 36), systemFont(24, 0.4), primary, false)
+	icon := send(send(class("NSImageView"), "alloc"), "initWithFrame:", frame(24, 21, 38, 38))
+	symbol := send(class("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", ns("lock.shield.fill"), ns(""))
+	send(icon, "setImage:", symbol)
+	send(icon, "setContentTintColor:", colour("systemBlueColor"))
+	send(root, "addSubview:", icon)
+	send(icon, "release")
+	addLabel(root, appTitle, frame(72, 20, 584, 40), systemFont(25, 0.45), primary, false)
 
 	button := func(index int, x, y, w2, h float64) {
 		b := send(class("NSButton"), "buttonWithTitle:target:action:", ns(buttonLabels[index]), target, selector("action:"))
@@ -216,37 +224,43 @@ func runWindow(app *workflow) error {
 		w.controls[index] = b
 	}
 	section := func(top, h float64, heading string) {
-		addBox(root, frame(24, top, 552, h), cardFill, cardBorder)
-		addLabel(root, heading, frame(42, top+14, 516, 18), systemFont(12, 0.4), colour("systemBlueColor"), false)
+		addBox(root, frame(24, top, 632, h), cardFill, cardBorder)
+		addLabel(root, heading, frame(44, top+14, 280, 21), systemFont(15, 0.35), primary, false)
 	}
-	section(70, 136, keyHeading)
-	w.keyName = addLabel(root, "", frame(42, 36+70, 516, 20), systemFont(14, 0.3), primary, false)
-	w.keyDetail = addLabel(root, "", frame(42, 60+70, 516, 18), body, secondary, false)
-	button(buttonChooseKey, 38, 156, 136, 32)
-	button(buttonCreateKey, 176, 156, 160, 32)
+	section(72, 104, keyHeading)
+	w.keyName = addLabel(root, "", frame(44, 113, 302, 20), systemFont(13, 0.25), primary, false)
+	w.keyDetail = addLabel(root, "", frame(44, 137, 302, 18), body, secondary, false)
+	button(buttonChooseKey, 359, 110, 124, 34)
+	button(buttonCreateKey, 491, 110, 145, 34)
 
-	section(220, 164, filesHeading)
-	w.filesName = addLabel(root, "", frame(42, 256, 516, 20), systemFont(14, 0.3), primary, false)
-	w.filesDetail = addLabel(root, "", frame(42, 280, 516, 18), body, secondary, false)
-	button(buttonAddFiles, 38, 306, 120, 32)
-	button(buttonAddFolder, 160, 306, 130, 32)
-	button(buttonClear, 292, 306, 110, 32)
-	addLabel(root, filesHint, frame(42, 350, 516, 18), systemFont(11, 0), secondary, false)
+	section(190, 310, filesHeading)
+	w.filesName = addLabel(root, "", frame(44, 233, 230, 20), body, secondary, false)
+	button(buttonAddFiles, 291, 211, 109, 34)
+	button(buttonAddFolder, 408, 211, 120, 34)
+	button(buttonClear, 536, 211, 100, 34)
+	addBox(root, frame(44, 252, 592, 29), tint("systemBlueColor", 0.09), tint("systemBlueColor", 0.16))
+	addLabel(root, filesHint, frame(54, 258, 572, 18), systemFont(12, 0.1), colour("systemBlueColor"), false)
+	w.fileList = send(send(class("NSScrollView"), "alloc"), "initWithFrame:", frame(44, 288, 592, 192))
+	send(w.fileList, "setHasVerticalScroller:", true)
+	send(w.fileList, "setAutohidesScrollers:", true)
+	send(w.fileList, "setBorderType:", 1)
+	send(w.fileList, "setBackgroundColor:", colour("textBackgroundColor"))
+	send(root, "addSubview:", w.fileList)
+	send(w.fileList, "release")
 
-	section(398, 104, actionHeading)
-	button(buttonEncrypt, 38, 436, 140, 40)
+	button(buttonDecrypt, 350, 515, 140, 42)
+	button(buttonEncrypt, 502, 515, 154, 42)
 	send(w.controls[buttonEncrypt], "setKeyEquivalent:", ns("\r"))
-	button(buttonDecrypt, 182, 436, 140, 40)
 
-	w.banner = addBox(root, frame(24, 516, 552, 92), tint("systemBlueColor", 0.12), tint("systemBlueColor", 0.12))
-	w.status = addLabel(root, "", frame(40, 528, 410, 56), body, primary, true)
-	button(buttonCancel, 460, 534, 104, 32)
+	w.banner = addBox(root, frame(24, 572, 632, 60), tint("systemBlueColor", 0.12), tint("systemBlueColor", 0.12))
+	w.status = addLabel(root, "", frame(40, 581, 474, 34), body, primary, true)
+	button(buttonCancel, 540, 582, 100, 32)
 	w.progress = send(class("NSProgressIndicator"), "new")
 	send(w.progress, "setStyle:", 0)
 	send(w.progress, "setIndeterminate:", false)
 	send(w.progress, "setMinValue:", 0.0)
 	send(w.progress, "setMaxValue:", 100.0)
-	send(w.progress, "setFrame:", frame(40, 586, 410, 12))
+	send(w.progress, "setFrame:", frame(40, 617, 474, 7))
 	send(root, "addSubview:", w.progress)
 
 	app.window = w
@@ -259,18 +273,36 @@ func runWindow(app *workflow) error {
 	return nil
 }
 
+func (w *macWindow) renderFiles(files []fileRow) {
+	const rowHeight = 42.0
+	content := newView(570, float64(len(files))*rowHeight)
+	send(content, "registerForDraggedTypes:", send(class("NSArray"), "arrayWithObject:", ns("public.file-url")))
+	nameFont, pathFont := systemFont(13, 0.25), systemFont(11, 0)
+	primary, secondary := colour("labelColor"), colour("secondaryLabelColor")
+	for i, file := range files {
+		top := float64(i) * rowHeight
+		name := addLabel(content, file.name, frame(10, top+4, 550, 18), nameFont, primary, false)
+		path := addLabel(content, file.directory, frame(10, top+22, 550, 16), pathFont, secondary, false)
+		send(name, "setToolTip:", ns(file.name))
+		send(path, "setToolTip:", ns(file.directory))
+	}
+	send(w.fileList, "setDocumentView:", content)
+	send(content, "release")
+	w.files = slices.Clone(files)
+}
+
 func (w *macWindow) render(v view) {
 	send(w.keyName, "setStringValue:", ns(v.keyName))
 	send(w.keyDetail, "setStringValue:", ns(v.keyDetail))
 	send(w.filesName, "setStringValue:", ns(v.filesTitle))
-	send(w.filesDetail, "setStringValue:", ns(v.filesBody))
-	for label, ready := range map[objc.ID]bool{w.keyName: v.keyReady, w.filesName: v.filesReady} {
-		name := "secondaryLabelColor"
-		if ready {
-			name = "labelColor"
-		}
-		send(label, "setTextColor:", colour(name))
+	if !slices.Equal(w.files, v.files) {
+		w.renderFiles(v.files)
 	}
+	keyColour := "secondaryLabelColor"
+	if v.keyReady {
+		keyColour = "labelColor"
+	}
+	send(w.keyName, "setTextColor:", colour(keyColour))
 	fill, text := tint("systemBlueColor", 0.12), colour("labelColor")
 	switch v.tone {
 	case toneBusy:

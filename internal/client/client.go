@@ -28,11 +28,9 @@ const (
 const (
 	appTitle = "Encryption Assistant"
 
-	keyHeading    = "1   Your key"
-	filesHeading  = "2   Your files"
-	actionHeading = "3   Encrypt or decrypt"
-
-	filesHint = ""
+	keyHeading   = "Encryption key"
+	filesHeading = "Selected files"
+	filesHint    = "Drag and drop files or folders here."
 
 	maxItems = 32
 
@@ -68,14 +66,35 @@ const (
 
 // view is everything a window needs to draw the current state.
 type view struct {
-	keyName, keyDetail    string
-	keyReady              bool
-	filesTitle, filesBody string
-	filesReady            bool
-	status                string
-	tone                  tone
-	progress              int // 0-100, or -1 to hide the progress bar
-	enabled               [buttonCount]bool
+	keyName, keyDetail string
+	keyReady           bool
+	filesTitle         string
+	files              []fileRow
+	status             string
+	tone               tone
+	progress           int // 0-100, or -1 to hide the progress bar
+	enabled            [buttonCount]bool
+}
+
+type fileRow struct {
+	name      string
+	directory string
+}
+
+func (row fileRow) text() string {
+	return row.name + "    —    " + row.directory
+}
+
+func displayPath(path string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\n', '\r':
+			return '↵'
+		case '\t':
+			return '⇥'
+		}
+		return r
+	}, path)
 }
 
 type window interface {
@@ -166,16 +185,17 @@ func (app *workflow) view() view {
 		v.keyName = filepath.Base(app.key)
 		v.keyDetail = fmt.Sprintf("In %s", filepath.Dir(app.key))
 	}
-	v.filesReady = len(app.items) > 0
-	switch len(app.items) {
+	v.files = make([]fileRow, 0, len(app.items))
+	for _, path := range app.items {
+		v.files = append(v.files, fileRow{name: displayPath(filepath.Base(path)), directory: displayPath(filepath.Dir(path))})
+	}
+	switch len(v.files) {
 	case 0:
-		v.filesTitle = "No files added yet"
+		v.filesTitle = "No items selected"
 	case 1:
-		v.filesTitle = describeItem(app.items[0])
-		v.filesBody = fmt.Sprintf("In %s", filepath.Dir(app.items[0]))
+		v.filesTitle = "1 item selected"
 	default:
-		v.filesTitle = fmt.Sprintf("%d items added", len(app.items))
-		v.filesBody = listNames(app.items, 4)
+		v.filesTitle = fmt.Sprintf("%d items selected", len(v.files))
 	}
 	if app.busy() {
 		v.enabled[buttonCancel] = !app.job.cancelling
@@ -208,25 +228,6 @@ func (app *workflow) view() view {
 		}
 	}
 	return v
-}
-
-func describeItem(path string) string {
-	name := filepath.Base(path)
-	if info, err := os.Stat(path); err == nil && info.IsDir() {
-		return fmt.Sprintf("%s (folder)", name)
-	}
-	return name
-}
-
-func listNames(paths []string, limit int) string {
-	names := make([]string, 0, limit)
-	for i, path := range paths {
-		if i == limit {
-			return fmt.Sprintf("%s and %d more", strings.Join(names, ", "), len(paths)-limit)
-		}
-		names = append(names, filepath.Base(path))
-	}
-	return strings.Join(names, ", ")
 }
 
 func (app *workflow) action(button int) {

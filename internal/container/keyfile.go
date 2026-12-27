@@ -20,7 +20,7 @@ const (
 	keyNonceSize               = 12
 	keyHeaderSize              = len(keyFileMagic) + keySaltSize + keyNonceSize
 	keyFileSize                = keyHeaderSize + KeySize + 16
-	MinPassphraseLength        = 16
+	MinPassphraseLength        = 12
 	maxPassphraseBytes         = 1024
 )
 
@@ -48,7 +48,7 @@ func CheckPassphrase(passphrase []byte) []PassphraseRequirement {
 		}
 	}
 	return []PassphraseRequirement{
-		{"At least 16 characters", utf8.RuneCount(passphrase) >= MinPassphraseLength},
+		{"At least 12 characters", utf8.RuneCount(passphrase) >= MinPassphraseLength},
 		{"An uppercase letter (A-Z)", upper},
 		{"A lowercase letter (a-z)", lower},
 		{"A special character, e.g. ! @ # $ % & *", special},

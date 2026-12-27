@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,27 @@ func TestGuidanceAndButtons(t *testing.T) {
 	}
 	if app.drop([]string{"relative/path"}) {
 		t.Fatal("accepted a relative drop")
+	}
+}
+
+func TestViewListsEverySelectedItem(t *testing.T) {
+	app := &workflow{}
+	for i := range maxItems {
+		// Same filename in separate directories must remain distinguishable.
+		app.items = append(app.items, filepath.Join("Files", strconv.Itoa(i), "report.pdf"))
+	}
+	v := app.view()
+	if v.filesTitle != "32 items selected" || len(v.files) != maxItems {
+		t.Fatalf("selection title and rows: %q, %d", v.filesTitle, len(v.files))
+	}
+	for i, row := range v.files {
+		if row.name != "report.pdf" || row.directory != filepath.Dir(app.items[i]) {
+			t.Fatalf("row %d: %+v", i, row)
+		}
+	}
+	app.items = nil
+	if v := app.view(); len(v.files) != 0 || v.filesTitle != "No items selected" {
+		t.Fatalf("empty selection: %+v", v.files)
 	}
 }
 

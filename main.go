@@ -36,7 +36,7 @@ const usage = `  encryption-assistant ui
 Starting without arguments opens the desktop app.
 
 Use a long, unique passphrase for each protected key file.
-The minimum is 16 characters with uppercase, lowercase and a special character.
+The minimum is 12 characters with uppercase, lowercase and a special character.
 `
 
 func main() {

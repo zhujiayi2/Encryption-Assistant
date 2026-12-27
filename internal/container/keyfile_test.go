@@ -8,7 +8,7 @@ import (
 
 func TestProtectedKey(t *testing.T) {
 	key := Key{1, 84, 9}
-	const password = "Battery-canoe example 42"
+	const password = "Abcdefghij1!"
 	protected, err := ProtectKey(key, []byte(password))
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +55,8 @@ func TestKeyFileValidation(t *testing.T) {
 
 func TestPassphraseRules(t *testing.T) {
 	for passphrase, ok := range map[string]bool{
+		"Abcdefghij1!":          true,  // exactly 12
+		"Abcdefghi1!":           false, // 11
 		"Abcdef1! More Words":   true,
 		"Kopi-O kosong Example": true,
 		"Hello#World-example":   true,

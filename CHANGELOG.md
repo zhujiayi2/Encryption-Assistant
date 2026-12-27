@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- Reworked the desktop layout with a scrollable list of every selected item and a visible drag-and-drop prompt.
+- Lowered the minimum passphrase length for new keys to 12 characters.
+
 ## 0.5.0
 
 - Click Encrypt with multiple items selected to choose between an outer ZIP and separate encrypted copies.

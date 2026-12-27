@@ -13,29 +13,36 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 )
 
 const gtkCSS = `
-.ea-window { background-color: mix(@theme_bg_color, @theme_base_color, 0.5); }
-.ea-title { font-size: 20pt; font-weight: 800; }
-.ea-detail, .ea-hint { color: alpha(@theme_fg_color, 0.68); }
-.ea-hint { font-size: 9pt; }
-.ea-card {
-  background-color: @theme_base_color;
-  border: 1px solid alpha(@theme_fg_color, 0.12);
-  border-radius: 12px;
-  padding: 14px 16px;
-}
-.ea-step { font-weight: 700; color: @theme_selected_bg_color; font-size: 10.5pt; }
-.ea-name { font-weight: 700; font-size: 11.5pt; }
-.ea-name-empty { font-weight: 400; font-style: italic; color: alpha(@theme_fg_color, 0.6); }
+.ea-window { background-color: #f3f6fb; color: #19263b; }
+.ea-window label { color: #19263b; }
+.ea-title { font-size: 22pt; font-weight: 700; }
+.ea-icon { color: #ffffff; background-color: #2257cc; border-radius: 11px; padding: 9px; }
+.ea-window .ea-detail { color: #526279; font-size: 9.5pt; }
+.ea-window .ea-hint { color: #204b88; font-size: 9.5pt; background: #edf4ff; border: 1px dashed #b6cbea; border-radius: 7px; padding: 6px 9px; }
+.ea-card { background-color: #ffffff; border: 1px solid #dce5f0; border-radius: 12px; padding: 14px 16px; }
+.ea-heading { font-weight: 700; font-size: 12pt; }
+.ea-name { font-weight: 700; }
+.ea-file-list { border: 1px solid #dce5f0; border-radius: 8px; background-color: #f8faff; }
+.ea-file-row { padding: 7px 10px; border-bottom: 1px solid #e2e9f3; }
+.ea-file-row:last-child { border-bottom: none; }
+.ea-window button { background: #ffffff; color: #23334b; border: 1px solid #cbd8ea; border-radius: 7px; box-shadow: none; text-shadow: none; }
+.ea-window button label { color: inherit; }
+.ea-window button:hover { background: #eaf2ff; }
+.ea-window button:disabled { background: #edf1f7; color: #526279; }
+.ea-window button.suggested-action { background: #2257cc; color: #ffffff; border-color: #2257cc; }
+.ea-window button.suggested-action:hover { background: #1845ae; }
+.ea-window button.suggested-action:disabled { background: #e0eaff; color: #4a5e83; border-color: #cbd8ea; }
 .ea-big { padding: 8px 26px; font-weight: 700; }
-.ea-status { border-radius: 10px; padding: 10px 14px; }
-.ea-guide { background-color: alpha(@theme_selected_bg_color, 0.10); }
-.ea-busy { background-color: alpha(@theme_fg_color, 0.06); }
+.ea-status { border-radius: 8px; padding: 7px 12px; }
+.ea-guide { background-color: #e8effb; }
+.ea-busy { background-color: #e8eef7; }
 .ea-success { background-color: alpha(#2ec27e, 0.16); }
 .ea-error { background-color: alpha(#e01b24, 0.14); }
 .ea-rule-met { color: #26a269; }
@@ -51,10 +58,12 @@ type gtkWindow struct {
 	window uintptr
 	lib    uintptr
 
-	keyName, keyDetail, filesName, filesDetail uintptr
-	status, statusBox, progress                uintptr
-	controls                                   [buttonCount]uintptr
-	lastTone                                   tone
+	keyName, keyDetail, filesName, fileList uintptr
+	listChildren                            []uintptr
+	files                                   []fileRow
+	status, statusBox, progress             uintptr
+	controls                                [buttonCount]uintptr
+	lastTone                                tone
 
 	// Callbacks are created once (purego never frees them) and dispatch to
 	// whichever dialog is open.
@@ -65,6 +74,13 @@ type gtkWindow struct {
 }
 
 type gtkAPI struct {
+	imageFromIcon    func(string, int32) uintptr
+	scrollNew        func(uintptr, uintptr) uintptr
+	scrollPolicy     func(uintptr, int32, int32)
+	minContentHeight func(uintptr, int32)
+	ellipsize        func(uintptr, int32)
+	tooltip          func(uintptr, string)
+
 	boxNew                  func(int32, int32) uintptr
 	pack                    func(uintptr, uintptr, int32, int32, uint32)
 	packEnd                 func(uintptr, uintptr, int32, int32, uint32)
@@ -126,6 +142,12 @@ type gslist struct {
 
 func (g *gtkAPI) bindings() []binding {
 	return []binding{
+		{"gtk_image_new_from_icon_name", &g.imageFromIcon},
+		{"gtk_scrolled_window_new", &g.scrollNew},
+		{"gtk_scrolled_window_set_policy", &g.scrollPolicy},
+		{"gtk_scrolled_window_set_min_content_height", &g.minContentHeight},
+		{"gtk_label_set_ellipsize", &g.ellipsize},
+		{"gtk_widget_set_tooltip_text", &g.tooltip},
 		{"gtk_box_new", &g.boxNew}, {"gtk_box_pack_start", &g.pack}, {"gtk_box_pack_end", &g.packEnd},
 		{"gtk_label_new", &g.labelNew}, {"gtk_label_set_markup", &g.setMarkup}, {"gtk_label_set_text", &g.setText},
 		{"gtk_label_set_line_wrap", &g.wrap}, {"gtk_label_set_xalign", &g.xalign},
@@ -243,7 +265,7 @@ func runWindow(app *workflow) error {
 	if path := iconPath(); path == "" || iconFile(path, 0) == 0 {
 		iconName(w.window, "encryption-assistant")
 	}
-	windowSize(w.window, 600, 0)
+	windowSize(w.window, 680, 650)
 	position(w.window, 1)
 	w.class(w.window, "ea-window")
 	if err := registerGTKDrop(w, app); err != nil {
@@ -260,13 +282,16 @@ func runWindow(app *workflow) error {
 		}
 	})
 
-	root := g.boxNew(1, 14)
-	g.border(root, 22)
+	root := g.boxNew(1, 12)
+	g.border(root, 24)
 	g.containerAdd(w.window, root)
 
-	title := w.label("", "ea-title")
-	g.setText(title, appTitle)
-	g.pack(root, title, 0, 0, 0)
+	header := g.boxNew(0, 12)
+	icon := g.imageFromIcon("changes-prevent-symbolic", 3)
+	w.class(icon, "ea-icon")
+	g.pack(header, icon, 0, 0, 0)
+	g.pack(header, w.label(appTitle, "ea-title"), 0, 0, 0)
+	g.pack(root, header, 0, 0, 0)
 
 	click := purego.NewCallback(func(_ uintptr, index uintptr) {
 		app.action(int(index))
@@ -281,46 +306,52 @@ func runWindow(app *workflow) error {
 		w.controls[index] = b
 	}
 
-	card := func(heading, hint string) (body, name, detail, row uintptr) {
-		body = g.boxNew(1, 6)
+	card := func(heading string, expand int32) uintptr {
+		body := g.boxNew(1, 8)
 		w.class(body, "ea-card")
-		g.pack(root, body, 0, 0, 0)
-		g.pack(body, w.label(heading, "ea-step"), 0, 0, 0)
-		name = w.label("", "ea-name")
-		g.pack(body, name, 0, 0, 0)
-		detail = w.label("", "ea-detail")
-		g.noShowAll(detail, 1)
-		g.pack(body, detail, 0, 0, 0)
-		row = g.boxNew(0, 8)
-		g.marginTop(row, 6)
-		g.pack(body, row, 0, 0, 0)
-		if hint != "" {
-			h := w.label(hint, "ea-hint")
-			g.marginTop(h, 4)
-			g.pack(body, h, 0, 0, 0)
-		}
-		return
+		g.pack(root, body, expand, 1, 0)
+		g.pack(body, w.label(heading, "ea-heading"), 0, 0, 0)
+		return body
 	}
-
-	var keyRow, filesRow uintptr
-	_, w.keyName, w.keyDetail, keyRow = card(keyHeading, "")
+	keyCard := card(keyHeading, 0)
+	keyRow := g.boxNew(0, 8)
+	g.pack(keyCard, keyRow, 0, 0, 0)
+	keyText := g.boxNew(1, 2)
+	g.pack(keyRow, keyText, 1, 1, 0)
+	w.keyName = w.label("", "ea-name")
+	w.keyDetail = w.label("", "ea-detail")
+	for _, label := range []uintptr{w.keyName, w.keyDetail} {
+		g.wrap(label, 0)
+		g.ellipsize(label, 2)
+		g.pack(keyText, label, 0, 0, 0)
+	}
+	g.noShowAll(w.keyDetail, 1)
 	button(keyRow, buttonChooseKey)
 	button(keyRow, buttonCreateKey)
 
-	_, w.filesName, w.filesDetail, filesRow = card(filesHeading, filesHint)
+	filesCard := card(filesHeading, 1)
+	filesRow := g.boxNew(0, 8)
+	g.pack(filesCard, filesRow, 0, 0, 0)
+	w.filesName = w.label("", "ea-detail")
+	g.pack(filesRow, w.filesName, 1, 1, 0)
 	button(filesRow, buttonAddFiles)
 	button(filesRow, buttonAddFolder)
 	button(filesRow, buttonClear)
+	g.pack(filesCard, w.label(filesHint, "ea-hint"), 0, 0, 0)
 
-	actionCard := g.boxNew(1, 6)
-	w.class(actionCard, "ea-card")
-	g.pack(root, actionCard, 0, 0, 0)
-	g.pack(actionCard, w.label(actionHeading, "ea-step"), 0, 0, 0)
+	scroll := g.scrollNew(0, 0)
+	g.minContentHeight(scroll, 184)
+	g.scrollPolicy(scroll, 2, 1) // vertical scrollbar when needed
+	w.class(scroll, "ea-file-list")
+	w.fileList = g.boxNew(1, 0)
+	g.containerAdd(scroll, w.fileList)
+	g.pack(filesCard, scroll, 1, 1, 0)
+
 	actionRow := g.boxNew(0, 10)
-	g.marginTop(actionRow, 4)
-	g.pack(actionCard, actionRow, 0, 0, 0)
-	button(actionRow, buttonEncrypt, "suggested-action", "ea-big")
+	g.halign(actionRow, 2) // GTK_ALIGN_END
+	g.pack(root, actionRow, 0, 0, 0)
 	button(actionRow, buttonDecrypt, "ea-big")
+	button(actionRow, buttonEncrypt, "suggested-action", "ea-big")
 
 	w.statusBox = g.boxNew(1, 8)
 	w.class(w.statusBox, "ea-status")
@@ -341,7 +372,6 @@ func runWindow(app *workflow) error {
 	w.lastTone = -1
 
 	app.window = w
-	app.refresh()
 	g.connect(w.window, "delete-event", purego.NewCallback(func(_, _, _ uintptr) int32 {
 		if app.busy() {
 			app.say(toneBusy, "Please wait for the current task to finish, or click Cancel first.")
@@ -354,6 +384,9 @@ func runWindow(app *workflow) error {
 		app.poll()
 		return 1
 	}), 0)
+	g.showAll(w.statusBox)
+	g.noShowAll(w.statusBox, 1)
+	app.refresh()
 	g.showAll(w.window)
 	mainLoop()
 	return nil
@@ -375,23 +408,45 @@ func (w *gtkWindow) label(text, class string) uintptr {
 	return l
 }
 
+func (w *gtkWindow) renderFiles(files []fileRow) {
+	g := &w.gtk
+	for _, child := range w.listChildren {
+		g.destroy(child)
+	}
+	w.listChildren = w.listChildren[:0]
+	for _, file := range files {
+		row := g.boxNew(1, 2)
+		w.class(row, "ea-file-row")
+		g.tooltip(row, file.text())
+		for i, text := range []string{file.name, file.directory} {
+			class := "ea-name"
+			if i == 1 {
+				class = "ea-detail"
+			}
+			label := w.label(text, class)
+			g.wrap(label, 0)
+			g.ellipsize(label, 2)
+			g.pack(row, label, 0, 0, 0)
+		}
+		g.pack(w.fileList, row, 0, 0, 0)
+		w.listChildren = append(w.listChildren, row)
+	}
+	w.files = slices.Clone(files)
+	g.showAll(w.fileList)
+}
+
 func (w *gtkWindow) render(v view) {
 	g := &w.gtk
 	g.setText(w.keyName, v.keyName)
 	g.setText(w.keyDetail, v.keyDetail)
 	g.setText(w.filesName, v.filesTitle)
-	g.setText(w.filesDetail, v.filesBody)
 	g.setVisible(w.keyDetail, boolInt(v.keyDetail != ""))
-	g.setVisible(w.filesDetail, boolInt(v.filesBody != ""))
-	for label, filled := range map[uintptr]bool{w.keyName: v.keyReady, w.filesName: v.filesReady} {
-		ctx := g.styleContext(label)
-		if filled {
-			g.removeClass(ctx, "ea-name-empty")
-		} else {
-			g.addClass(ctx, "ea-name-empty")
-		}
+	if !slices.Equal(w.files, v.files) {
+		w.renderFiles(v.files)
 	}
+
 	g.setMarkup(w.status, html.EscapeString(v.status))
+	g.setVisible(w.statusBox, boolInt(v.status != "" || v.progress >= 0))
 	if v.tone != w.lastTone {
 		ctx := g.styleContext(w.statusBox)
 		for _, c := range toneClasses {

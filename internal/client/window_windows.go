@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode/utf16"
@@ -41,14 +42,15 @@ const (
 func rgb(r, g, b uint32) uint32 { return r | g<<8 | b<<16 }
 
 var (
-	colourBackground = rgb(243, 244, 246)
+	colourBackground = rgb(243, 246, 251)
 	colourCard       = rgb(255, 255, 255)
-	colourBorder     = rgb(222, 225, 230)
+	colourBorder     = rgb(220, 229, 240)
 	colourAccent     = rgb(37, 99, 235)
+	colourHint       = rgb(237, 244, 255)
 	colourAccentDown = rgb(29, 78, 186)
 	colourDisabled   = rgb(203, 208, 215)
 	colourText       = rgb(31, 41, 55)
-	colourMuted      = rgb(100, 108, 120)
+	colourMuted      = rgb(82, 98, 121)
 	colourGood       = rgb(21, 128, 61)
 	colourBad        = rgb(185, 28, 28)
 	toneColours      = map[tone]uint32{
@@ -135,14 +137,16 @@ type winWindow struct {
 	fonts    map[string]uintptr
 	brushes  map[uint32]uintptr
 
-	keyName, keyDetail, filesName, filesDetail uintptr
-	status, progress                           uintptr
-	controls                                   [buttonCount]uintptr
-	cards                                      []winRect
-	banner                                     winRect
-	tone                                       tone
-	painted                                    map[uintptr]paint
-	texts                                      map[uintptr]string
+	keyName, keyDetail, filesName, fileList uintptr
+	files                                   []fileRow
+	status, progress                        uintptr
+	controls                                [buttonCount]uintptr
+	cards                                   []winRect
+	banner                                  winRect
+	dropArea                                winRect
+	tone                                    tone
+	painted                                 map[uintptr]paint
+	texts                                   map[uintptr]string
 
 	promptProc    uintptr
 	promptClass   bool
@@ -355,7 +359,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 		return nil, fmt.Errorf("could not register the window: %w", err)
 	}
 	const style = 0x00CA0000 // caption, system menu, minimise box
-	width, height := w.s(600), w.s(628)
+	width, height := w.s(680), w.s(656)
 	frame := winRect{Right: width, Bottom: height}
 	user.NewProc("AdjustWindowRectEx").Call(uintptr(unsafe.Pointer(&frame)), style, 0, 0x10)
 	create := user.NewProc("CreateWindowExW")
@@ -367,7 +371,7 @@ func openWindow(app *workflow) (*winWindow, error) {
 	w.handle = handle
 	app.window = w
 	shell.NewProc("DragAcceptFiles").Call(handle, 1)
-	w.layout()
+	w.layout(icon)
 	app.refresh()
 	user.NewProc("SetTimer").Call(handle, 1, 70, 0)
 	return w, nil
@@ -381,7 +385,7 @@ func (w *winWindow) control(parent uintptr, class, text string, style uintptr, x
 	return c
 }
 
-func (w *winWindow) layout() {
+func (w *winWindow) layout(icon uintptr) {
 	body := w.font("body", 9, 400)
 	card := paint{w.brush(colourCard), colourText}
 	muted := paint{w.brush(colourCard), colourMuted}
@@ -392,39 +396,41 @@ func (w *winWindow) layout() {
 		w.controls[index] = w.control(w.handle, "BUTTON", buttonLabels[index], wsTabStop|style, x, y, width, height,
 			uintptr(100+index), body, paint{w.brush(colourCard), colourText})
 	}
-	label(appTitle, 24, 18, 552, 40, w.font("title", 19, 700), paint{w.brush(colourBackground), colourText}, 0)
+	header := paint{w.brush(colourBackground), colourText}
+	iconControl := w.control(w.handle, "STATIC", "", 3, 24, 23, 36, 36, 0, 0, header) // SS_ICON
+	send(iconControl, 0x0170, icon, 0)                                                // STM_SETICON
+	label(appTitle, 72, 22, 584, 39, w.font("title", 21, 700), header, 0)
 
-	section := func(top, height int32, heading, hint string, hintTop int32) {
-		w.cards = append(w.cards, winRect{w.s(24), w.s(top), w.s(576), w.s(top + height)})
-		label(heading, 42, top+14, 516, 20, w.font("heading", 10, 700), paint{w.brush(colourCard), colourAccent}, 0)
-		if hint != "" {
-			label(hint, 42, top+hintTop, 516, 20, w.font("hint", 8, 400), muted, 0)
-		}
+	section := func(top, height int32, heading string) {
+		w.cards = append(w.cards, winRect{w.s(24), w.s(top), w.s(656), w.s(top + height)})
+		label(heading, 44, top+14, 280, 22, w.font("heading", 11, 700), card, 0)
 	}
-	section(70, 136, keyHeading, "", 0)
-	w.keyName = label("", 42, 106, 516, 22, w.font("name", 11, 600), card, ssEndEllipsis)
-	w.keyDetail = label("", 42, 130, 516, 20, body, muted, ssPathEllipsis)
-	button(buttonChooseKey, 42, 156, 128, 32, 0)
-	button(buttonCreateKey, 178, 156, 150, 32, 0)
+	section(72, 104, keyHeading)
+	w.keyName = label("", 44, 113, 302, 21, w.font("name", 10, 600), card, ssEndEllipsis)
+	w.keyDetail = label("", 44, 137, 302, 20, body, muted, ssPathEllipsis)
+	button(buttonChooseKey, 359, 111, 124, 34, 0)
+	button(buttonCreateKey, 491, 111, 145, 34, 0)
 
-	section(220, 164, filesHeading, filesHint, 132)
-	w.filesName = label("", 42, 256, 516, 22, w.font("name", 11, 600), card, ssEndEllipsis)
-	w.filesDetail = label("", 42, 280, 516, 20, body, muted, ssEndEllipsis)
-	button(buttonAddFiles, 42, 306, 112, 32, 0)
-	button(buttonAddFolder, 162, 306, 120, 32, 0)
-	button(buttonClear, 290, 306, 104, 32, 0)
+	section(190, 310, filesHeading)
+	w.filesName = label("", 44, 233, 230, 20, body, muted, 0)
+	button(buttonAddFiles, 291, 211, 109, 34, 0)
+	button(buttonAddFolder, 408, 211, 120, 34, 0)
+	button(buttonClear, 536, 211, 100, 34, 0)
+	label(filesHint, 52, 259, 576, 19, body, paint{w.brush(colourHint), colourAccentDown}, 0)
+	w.dropArea = winRect{w.s(44), w.s(254), w.s(636), w.s(281)}
+	const listStyle = 0x00800000 | 0x00200000 | 0x00100000 | 0x4000 | 0x100 // border, scrollbars, LBS_NOSEL, LBS_NOINTEGRALHEIGHT
+	w.fileList = w.control(w.handle, "LISTBOX", "", wsTabStop|listStyle, 44, 288, 592, 192, 0, w.font("file", 10, 400), card)
 
-	section(398, 104, actionHeading, "", 0)
-	button(buttonEncrypt, 42, 436, 140, 40, bsOwner)
-	send(w.controls[buttonEncrypt], wmSetFont, w.font("primary", 10, 600), 1)
-	button(buttonDecrypt, 192, 436, 140, 40, 0)
+	button(buttonDecrypt, 350, 516, 140, 40, 0)
 	send(w.controls[buttonDecrypt], wmSetFont, w.font("primary", 10, 600), 1)
+	button(buttonEncrypt, 502, 516, 154, 40, bsOwner)
+	send(w.controls[buttonEncrypt], wmSetFont, w.font("primary", 10, 600), 1)
 
-	w.banner = winRect{w.s(24), w.s(516), w.s(576), w.s(608)}
-	w.status = label("", 40, 528, 400, 56, body, paint{0, colourText}, 0)
-	w.controls[buttonCancel] = w.control(w.handle, "BUTTON", buttonLabels[buttonCancel], wsTabStop, 464, 538, 96, 32,
+	w.banner = winRect{w.s(24), w.s(572), w.s(656), w.s(632)}
+	w.status = label("", 40, 582, 474, 32, body, paint{0, colourText}, 0)
+	w.controls[buttonCancel] = w.control(w.handle, "BUTTON", buttonLabels[buttonCancel], wsTabStop, 540, 582, 100, 32,
 		100+buttonCancel, body, paint{0, colourText})
-	w.progress = w.control(w.handle, "msctls_progress32", "", 0, 40, 590, 400, 8, 0, 0, paint{})
+	w.progress = w.control(w.handle, "msctls_progress32", "", 0, 40, 617, 474, 7, 0, 0, paint{})
 }
 
 func (w *winWindow) round(dc uintptr, r winRect, fill, border uint32, radius int32) {
@@ -452,6 +458,7 @@ func (w *winWindow) paint(dc uintptr) {
 		w.round(dc, card, colourCard, colourBorder, 14)
 	}
 	colour := toneColours[w.tone]
+	w.round(dc, w.dropArea, colourHint, colourHint, 6)
 	w.round(dc, w.banner, colour, colour, 12)
 }
 
@@ -487,11 +494,39 @@ func (w *winWindow) setText(control uintptr, text string) {
 	user.NewProc("SetWindowTextW").Call(control, uintptr(unsafe.Pointer(wide(text))))
 }
 
+func (w *winWindow) renderFiles(files []fileRow) {
+	const reset, add, extent = 0x0184, 0x0180, 0x0194 // LB_RESETCONTENT, LB_ADDSTRING, LB_SETHORIZONTALEXTENT
+	send(w.fileList, reset, 0, 0)
+	dc, _, _ := user.NewProc("GetDC").Call(w.fileList)
+	width := int32(0)
+	for _, file := range files {
+		text, err := syscall.UTF16FromString(file.text())
+		if err != nil {
+			continue
+		}
+		procSend.Call(w.fileList, add, 0, uintptr(unsafe.Pointer(&text[0])))
+		if dc != 0 {
+			font, _, _ := gdi.NewProc("SelectObject").Call(dc, w.font("file", 10, 400))
+			var size struct{ Width, Height int32 }
+			gdi.NewProc("GetTextExtentPoint32W").Call(dc, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)-1), uintptr(unsafe.Pointer(&size)))
+			gdi.NewProc("SelectObject").Call(dc, font)
+			width = max(width, size.Width)
+		}
+	}
+	if dc != 0 {
+		user.NewProc("ReleaseDC").Call(w.fileList, dc)
+	}
+	send(w.fileList, extent, uintptr(width+w.s(8)), 0)
+	w.files = slices.Clone(files)
+}
+
 func (w *winWindow) render(v view) {
 	w.setText(w.keyName, v.keyName)
 	w.setText(w.keyDetail, v.keyDetail)
 	w.setText(w.filesName, v.filesTitle)
-	w.setText(w.filesDetail, v.filesBody)
+	if !slices.Equal(w.files, v.files) {
+		w.renderFiles(v.files)
+	}
 	nameColour := func(ready bool) uint32 {
 		if ready {
 			return colourText
@@ -499,7 +534,6 @@ func (w *winWindow) render(v view) {
 		return colourMuted
 	}
 	w.painted[w.keyName] = paint{w.brush(colourCard), nameColour(v.keyReady)}
-	w.painted[w.filesName] = paint{w.brush(colourCard), nameColour(v.filesReady)}
 	statusColour := colourText
 	switch v.tone {
 	case toneError:
