@@ -93,6 +93,13 @@ func TestGuidanceAndButtons(t *testing.T) {
 	}
 }
 
+func isOpaqueName(name string) bool {
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	label, suffix, found := strings.Cut(stem, "-")
+	return found && slices.Contains([]string{"Memo", "Meeting Notes", "Work Plan", "Project Notes", "Reference Notes"}, label) &&
+		len(suffix) == 10 && strings.Trim(suffix, "0123456789") == ""
+}
+
 func TestPlanNames(t *testing.T) {
 	dir := t.TempDir()
 	file, sealed, folder := filepath.Join(dir, "report.pdf"), filepath.Join(dir, "notes.EAF"), filepath.Join(dir, "photos")
@@ -100,11 +107,11 @@ func TestPlanNames(t *testing.T) {
 	os.WriteFile(sealed, nil, 0o600)
 	os.Mkdir(folder, 0o700)
 	ops, err := plan([]string{file, folder}, false)
-	if err != nil || ops[0].target != "report-en.pdf" || ops[1].target != "photos-en.tar" || ops[1].args[0] != "encrypt-dir" {
+	if err != nil || !isOpaqueName(ops[0].target) || !isOpaqueName(ops[1].target) || filepath.Ext(ops[0].target) != ".pdf" || filepath.Ext(ops[1].target) != ".enc" || ops[1].args[0] != "encrypt-dir" {
 		t.Fatalf("encrypt plan: %+v, %v", ops, err)
 	}
 	ops, err = plan([]string{sealed, file}, true)
-	if err != nil || ops[0].target != "notes.EAF.decrypted" || ops[1].target != "report.pdf.decrypted" {
+	if err != nil || ops[0].target != "" || ops[1].target != "" {
 		t.Fatalf("decrypt plan: %+v, %v", ops, err)
 	}
 	if _, err := plan([]string{folder}, true); err == nil {
@@ -153,16 +160,23 @@ func TestBatchAsksForPassphraseOnceAndRetries(t *testing.T) {
 	if f.last.tone != toneSuccess || len(app.items) != 0 || !strings.Contains(f.last.status, "3 items were encrypted") {
 		t.Fatalf("status %q (%v), items %v", f.last.status, f.last.tone, app.items)
 	}
-	for _, name := range []string{"one-en", "two-en", "three-en"} {
-		if _, err := os.Stat(filepath.Join(out, name)); err != nil {
-			t.Fatal(err)
+	entries, err := os.ReadDir(out)
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("outputs: %v, %v", entries, err)
+	}
+	for _, entry := range entries {
+		if !isOpaqueName(entry.Name()) {
+			t.Fatalf("unexpected output %q", entry.Name())
 		}
 	}
-	// Running again into the same folder is refused before anything starts.
+	// The same files can be encrypted again without overwriting prior copies.
 	app.items = items
+	f.unlocks = [][]byte{[]byte("Right-one1")}
 	app.action(buttonEncrypt)
-	if app.busy() || f.last.tone != toneError || !strings.Contains(f.last.status, "already exists") {
-		t.Fatalf("expected refusal, got %q", f.last.status)
+	wait(t, app)
+	entries, err = os.ReadDir(out)
+	if err != nil || len(entries) != 6 {
+		t.Fatalf("expected distinct outputs: %v, %v", entries, err)
 	}
 }
 
@@ -197,7 +211,7 @@ func TestNewPassphraseConfirmationIsReused(t *testing.T) {
 		}
 		return os.WriteFile(args[len(args)-1], nil, 0o600)
 	}}
-	app.start([]operation{{args: []string{"keygen", "-protect", "-out", key}, target: key}}, key, "")
+	app.start([]operation{{args: []string{"keygen", "-out", key}, target: key}}, key, "")
 	wait(t, app)
 	if len(got) != 2 || string(got[0]) != "Kopi-O kosong" || string(got[1]) != string(got[0]) {
 		t.Fatalf("prompts returned %q", got)
@@ -221,50 +235,15 @@ func TestFriendlyErrors(t *testing.T) {
 }
 
 func TestPassphraseStatus(t *testing.T) {
-	if _, ok := passphraseStatus([]byte("Hello#World"), []byte("Hello#World")); !ok {
+	if _, ok := passphraseStatus([]byte("Hello#World-Example"), []byte("Hello#World-Example")); !ok {
 		t.Error("valid matching passphrase rejected")
 	}
-	if _, ok := passphraseStatus([]byte("Hello#World"), []byte("Hello#Worl")); ok {
+	if _, ok := passphraseStatus([]byte("Hello#World-Example"), []byte("Hello#Worl-Example")); ok {
 		t.Error("mismatch accepted")
 	}
 	rules, _ := passphraseStatus(nil, nil)
 	if len(rules) != 5 || rules[4].Met {
 		t.Errorf("rules: %+v", rules)
-	}
-}
-
-func TestDesktopLanguage(t *testing.T) {
-	for locale, want := range map[string]string{
-		"zh_CN.UTF-8": "zh",
-		"zh-Hans":     "zh",
-		"en-US":       "en",
-		"fr-FR":       "en",
-		"":            "en",
-	} {
-		if got := supportedLanguage(locale); got != want {
-			t.Errorf("language for %q = %q, want %q", locale, got, want)
-		}
-	}
-	env := map[string]string{"LC_MESSAGES": "zh_CN.UTF-8", "LANG": "en_US.UTF-8"}
-	getenv := func(key string) string { return env[key] }
-	if got := linuxLocale(getenv); got != env["LC_MESSAGES"] {
-		t.Fatalf("message locale = %q", got)
-	}
-	env["LC_ALL"] = "C"
-	if got := linuxLocale(getenv); got != "C" {
-		t.Fatalf("LC_ALL should take precedence, got %q", got)
-	}
-	old := uiLanguage
-	t.Cleanup(func() { uiLanguage = old })
-	uiLanguage = "zh"
-	if got := (&workflow{}).view().status; got != "请先选择或创建密钥。" {
-		t.Errorf("localized welcome = %q", got)
-	}
-	if got := uiFormat("Saved %d encrypted items in %s.", 3, "test.zip"); got != "已将 3 个加密项目保存到 test.zip。" {
-		t.Errorf("localized success = %q", got)
-	}
-	if got := uiText("Untranslated"); got != "Untranslated" {
-		t.Errorf("missing message should fall back to English, got %q", got)
 	}
 }
 
@@ -284,7 +263,7 @@ func TestWithExtension(t *testing.T) {
 	}
 }
 
-func TestSecondFileSelectionOffersZip(t *testing.T) {
+func TestEncryptOffersZipForMultipleFiles(t *testing.T) {
 	dir := t.TempDir()
 	var items []string
 	for _, name := range []string{"report.PDF", "data.csv", ".settings"} {
@@ -310,34 +289,30 @@ func TestSecondFileSelectionOffersZip(t *testing.T) {
 				return err
 			}
 			var encrypted bytes.Buffer
-			if err := container.Encrypt(&encrypted, bytes.NewReader(source), int64(len(source)), key); err != nil {
+			if err := container.EncryptPrivateEnvelope(&encrypted, bytes.NewReader(source), int64(len(source)), filepath.Base(args[2]), key); err != nil {
 				return err
 			}
 			return os.WriteFile(args[len(args)-1], encrypted.Bytes(), 0600)
 		}
 		app := &workflow{window: f, key: "key", run: runEncrypt}
-		f.files = items[:1]
-		app.action(buttonAddFiles)
-		f.files = nil
+		f.files = items
 		app.action(buttonAddFiles)
 		if f.zipPrompts != 0 {
-			t.Fatal("ZIP offered before the second successful file selection")
-		}
-		f.files = items[1:]
-		app.action(buttonAddFiles)
-		if f.zipPrompts != 1 || app.packageZip != packageZip {
-			t.Fatalf("ZIP prompts = %d, package = %t", f.zipPrompts, app.packageZip)
+			t.Fatal("ZIP offered while selecting files")
 		}
 		app.action(buttonEncrypt)
 		wait(t, app)
-		if f.last.tone != toneSuccess || calls != len(items) || app.fileSelections != 0 || app.packageZip {
-			t.Fatalf("status %q, calls %d, remaining selections %d", f.last.status, calls, app.fileSelections)
+		if f.zipPrompts != 1 || f.last.tone != toneSuccess || calls != len(items) || len(app.items) != 0 {
+			t.Fatalf("status %q, calls %d, ZIP prompts %d", f.last.status, calls, f.zipPrompts)
 		}
-		expected := []string{"report-en.PDF", "data-en.csv", ".settings-en"}
 		if !packageZip {
-			for _, name := range expected {
-				if _, err := os.Stat(filepath.Join(out, name)); err != nil {
-					t.Fatal(err)
+			entries, err := os.ReadDir(out)
+			if err != nil || len(entries) != len(items) {
+				t.Fatalf("unexpected encrypted outputs: %v (%v)", entries, err)
+			}
+			for _, entry := range entries {
+				if !isOpaqueName(entry.Name()) {
+					t.Fatalf("non-private output name: %q", entry.Name())
 				}
 			}
 			continue
@@ -347,7 +322,7 @@ func TestSecondFileSelectionOffersZip(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer reader.Close()
-		if len(reader.File) != len(expected) {
+		if len(reader.File) != len(items) {
 			t.Fatalf("ZIP entry count = %d", len(reader.File))
 		}
 		for i, entry := range reader.File {
@@ -356,9 +331,9 @@ func TestSecondFileSelectionOffersZip(t *testing.T) {
 				t.Fatal(err)
 			}
 			var restored bytes.Buffer
-			err = container.Decrypt(&restored, file, key)
+			name, err := container.DecryptWithName(&restored, file, key)
 			file.Close()
-			if err != nil || entry.Name != expected[i] || restored.String() != filepath.Base(items[i]) {
+			if err != nil || !isOpaqueName(entry.Name) || filepath.Ext(entry.Name) != []string{".PDF", ".csv", ""}[i] || name != filepath.Base(items[i]) || restored.String() != filepath.Base(items[i]) {
 				t.Fatalf("unexpected ZIP entry %q: %q (%v)", entry.Name, restored.String(), err)
 			}
 		}

@@ -1,12 +1,12 @@
 # Security model
 
-Encryption Assistant provides locally authenticated file encryption. EAF v3 uses AES-256-GCM with per-file random salt and HKDF-SHA-256. A random 256-bit key is required. The protected key-file format uses Argon2id with 64 MiB memory and three iterations, followed by AES-256-GCM. New passphrases need at least 8 characters, including an uppercase letter, a lowercase letter and a special character; this is a minimum, and longer passphrases are stronger. The EAF v4 envelope and length padding are explicitly marked previews.
+New files use an authenticated envelope with a fresh random 256-bit data key for each file. AES-256-GCM protects the payload, and HKDF-SHA-256 derives file and chunk keys. New protected key files use Argon2id with 256 MiB of memory, three iterations and four lanes, followed by AES-256-GCM. Only the current passphrase-protected key file and ciphertext formats are accepted. Use a long, unique passphrase and keep the key file separate from its ciphertext.
 
 ## Trust boundary
 
 - The local operating system, application binary, input directory and output directory must be trusted.
 - A compromised endpoint can read keys and plaintext available on that endpoint.
-- EAF v3 exposes plaintext length. Padded envelopes expose the padded length. File names are managed by the caller.
+- New ciphertext hides the original basename and exact length. The encrypted file begins with a random salt. The format identifier and payload header are authenticated and encrypted. The source extension, padded length class, ciphertext filesystem metadata and ZIP entry count remain visible. An observer can still infer that the data is encrypted. ZIP entry names use generated office labels and random numbers.
 - Output paths are never overwritten. A filesystem without native no-replace publishing may expose a new output path while authenticated data is copied.
 - Named stages can survive sudden termination. New marked stages are eligible for cleanup after 24 hours when the same output directory is reused. Active, unrecognized and unsupported-lock stages are excluded.
 - Passwords are read in masked native dialogs or a terminal. Go and platform UI frameworks may retain copies beyond the application's best-effort clearing. The desktop app keeps an unlocked passphrase in memory only until the current task ends, so several files can be processed with one prompt.

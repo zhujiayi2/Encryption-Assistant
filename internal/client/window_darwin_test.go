@@ -173,7 +173,7 @@ func TestMacPassphraseDialogs(t *testing.T) {
 			{"unlock cancelled", func() ([]byte, error) { return w.unlock("my.key", false) }, nil, "Unlock", ""},
 			{"unlock", func() ([]byte, error) { return w.unlock("my.key", false) }, []string{"secret"}, "Unlock", "secret"},
 			{"unlock retry", func() ([]byte, error) { return w.unlock("my.key", true) }, []string{"again"}, "Unlock", "again"},
-			{"create", w.create, []string{"Battery-canoe 42", "Battery-canoe 42"}, "Create key", "Battery-canoe 42"},
+			{"create", w.create, []string{"Battery-canoe example 42", "Battery-canoe example 42"}, "Create key", "Battery-canoe example 42"},
 		}
 		for _, c := range cases {
 			a := &answerer{values: c.values, accept: c.accept}

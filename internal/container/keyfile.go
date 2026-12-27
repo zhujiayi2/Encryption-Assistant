@@ -1,7 +1,6 @@
 package container
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -15,13 +14,14 @@ import (
 )
 
 const (
-	keyFileMagic        = "EAFKEY1\n"
-	keySaltSize         = 16
-	keyNonceSize        = 12
-	keyHeaderSize       = len(keyFileMagic) + keySaltSize + keyNonceSize
-	keyFileSize         = keyHeaderSize + KeySize + 16
-	MinPassphraseLength = 8
-	maxPassphraseBytes  = 1024
+	keyFileMagic               = "EAFKEY3\n"
+	keyMemoryKiB        uint32 = 256 * 1024
+	keySaltSize                = 16
+	keyNonceSize               = 12
+	keyHeaderSize              = len(keyFileMagic) + keySaltSize + keyNonceSize
+	keyFileSize                = keyHeaderSize + KeySize + 16
+	MinPassphraseLength        = 16
+	maxPassphraseBytes         = 1024
 )
 
 var ErrInvalidKeyFile = errors.New("the passphrase is incorrect, or this is not a valid key file")
@@ -48,7 +48,7 @@ func CheckPassphrase(passphrase []byte) []PassphraseRequirement {
 		}
 	}
 	return []PassphraseRequirement{
-		{"At least 8 characters", utf8.RuneCount(passphrase) >= MinPassphraseLength},
+		{"At least 16 characters", utf8.RuneCount(passphrase) >= MinPassphraseLength},
 		{"An uppercase letter (A-Z)", upper},
 		{"A lowercase letter (a-z)", lower},
 		{"A special character, e.g. ! @ # $ % & *", special},
@@ -75,7 +75,7 @@ func ValidatePassphrase(passphrase []byte) error {
 	return nil
 }
 
-// ProtectKey wraps a master key without changing the EAF v2 container format.
+// ProtectKey wraps a master key with the current Argon2id parameters.
 func ProtectKey(key Key, passphrase []byte) ([]byte, error) {
 	defer clear(key[:])
 	if err := ValidatePassphrase(passphrase); err != nil {
@@ -93,25 +93,14 @@ func ProtectKey(key Key, passphrase []byte) ([]byte, error) {
 	return aead.Seal(header, header[keyHeaderSize-keyNonceSize:], key[:], header), nil
 }
 
-// LoadKey accepts legacy raw keys or prompts for a passphrase after validating
-// the fixed-size protected key envelope.
+// LoadKey accepts only current, passphrase-protected key files.
 func LoadKey(r io.Reader, prompt func() ([]byte, error)) (Key, error) {
-	return LoadKeyRequiringProtection(r, prompt, false)
-}
-
-func LoadKeyRequiringProtection(r io.Reader, prompt func() ([]byte, error), required bool) (Key, error) {
 	data, err := io.ReadAll(io.LimitReader(r, int64(keyFileSize+1)))
 	defer clear(data)
 	if err != nil {
 		return Key{}, err
 	}
-	if len(data) == KeySize {
-		if required {
-			return Key{}, errors.New("your organisation's policy requires a passphrase-protected key file")
-		}
-		return Key(data), nil
-	}
-	if len(data) != keyFileSize || !bytes.HasPrefix(data, []byte(keyFileMagic)) {
+	if len(data) != keyFileSize || string(data[:len(keyFileMagic)]) != keyFileMagic {
 		return Key{}, ErrInvalidKeyFile
 	}
 	passphrase, err := prompt()
@@ -135,7 +124,7 @@ func LoadKeyRequiringProtection(r io.Reader, prompt func() ([]byte, error), requ
 }
 
 func keyFileCipher(passphrase, salt []byte) (cipher.AEAD, error) {
-	derived := argon2.IDKey(passphrase, salt, 3, 64*1024, 4, KeySize)
+	derived := argon2.IDKey(passphrase, salt, 3, keyMemoryKiB, 4, KeySize)
 	defer clear(derived)
 	block, err := aes.NewCipher(derived)
 	if err != nil {

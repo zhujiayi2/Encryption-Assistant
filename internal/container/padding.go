@@ -6,19 +6,14 @@ import (
 	"errors"
 	"io"
 	"math"
-	"math/bits"
 )
 
-const paddedEnvelope = 1
-
-// EncryptPaddedEnvelope encrypts the exact length and rounds the payload size
-// to a PADME bucket. The outer file still reveals the padded size.
-func EncryptPaddedEnvelope(dst io.Writer, src io.Reader, size int64, key Key) error {
+func encryptPadded(dst io.Writer, src io.Reader, size int64, key Key) error {
 	defer clear(key[:])
 	if size < 0 || size > math.MaxInt64-8 {
 		return errors.New("invalid padded input size")
 	}
-	bucket, err := padBucket(uint64(size) + 8)
+	bucket, err := privateBucket(uint64(size) + 8)
 	if err != nil {
 		return err
 	}
@@ -26,24 +21,10 @@ func EncryptPaddedEnvelope(dst io.Writer, src io.Reader, size int64, key Key) er
 	binary.LittleEndian.PutUint64(length[:], uint64(size))
 	payload := io.MultiReader(bytes.NewReader(length[:]), io.LimitReader(src, size),
 		io.LimitReader(zeroStream{}, int64(bucket)-size-8))
-	if err := encryptEnvelope(dst, payload, int64(bucket), key, paddedEnvelope); err != nil {
+	if err := encryptEnvelope(dst, payload, bucket, key); err != nil {
 		return err
 	}
 	return requireEOF(src)
-}
-
-func padBucket(length uint64) (uint64, error) {
-	if length < 8 || length > math.MaxInt64 {
-		return 0, ErrInvalid
-	}
-	exponent := bits.Len64(length) - 1
-	shift := max(0, exponent-bits.Len(uint(exponent)))
-	mask := (uint64(1) << shift) - 1
-	padded := (length + mask) &^ mask
-	if padded > math.MaxInt64 {
-		return 0, ErrInvalid
-	}
-	return padded, nil
 }
 
 type zeroStream struct{}
@@ -98,7 +79,7 @@ func (p *paddingOutput) finish() error {
 	if p.used != len(p.length) || p.remain != 0 {
 		return ErrInvalid
 	}
-	expected, err := padBucket(binary.LittleEndian.Uint64(p.length[:]) + 8)
+	expected, err := privateBucket(binary.LittleEndian.Uint64(p.length[:]) + 8)
 	if err != nil || p.total != expected {
 		return ErrInvalid
 	}

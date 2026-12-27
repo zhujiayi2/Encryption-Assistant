@@ -14,17 +14,12 @@ On Linux and macOS the folder and file must be owned by root, with no write acce
 
 ```json
 {
-  "require_protected_keys": true,
-  "require_padded_envelope": true,
   "disable_updates": false
 }
 ```
 
-- `require_protected_keys` requires EAF key files to be passphrase-protected. Older raw keys can still be wrapped with `keyprotect`.
-- `require_padded_envelope` makes new encrypted files use the padded EAF envelope.
 - `disable_updates` turns off the `update` command.
 
-`required_sharing_recipient` from v0.2.x policy files is still accepted so existing deployments keep working, but it has no effect: recipient sharing was removed in v0.3.0.
 
 These controls apply to this app only. Application execution policies on the operating system must be managed separately.
 

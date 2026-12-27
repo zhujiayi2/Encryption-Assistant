@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 
 	"github.com/ebitengine/purego"
@@ -71,7 +72,7 @@ func registerClasses(app *workflow) error {
 			list := send(board, "readObjectsForClasses:options:", types, objc.ID(0))
 			count := int(send(list, "count"))
 			if count < 1 || count > maxItems {
-				app.say(toneError, uiFormat("You can drop up to %d items at a time.", maxItems))
+				app.say(toneError, fmt.Sprintf("You can drop up to %d items at a time.", maxItems))
 				return false
 			}
 			paths := make([]string, 0, count)
@@ -139,11 +140,10 @@ func runWindow(app *workflow) error {
 	}
 	pool := send(class("NSAutoreleasePool"), "new")
 	defer send(pool, "drain")
-	languages := send(class("NSLocale"), "preferredLanguages")
-	if send(languages, "count") != 0 {
-		locale := send(languages, "objectAtIndex:", 0)
-		uiLanguage = supportedLanguage(objc.Send[string](locale, selector("UTF8String")))
-	}
+	languages := send(class("NSArray"), "arrayWithObject:", ns("en-SG"))
+	defaults := send(class("NSUserDefaults"), "standardUserDefaults")
+	domain := send(class("NSDictionary"), "dictionaryWithObject:forKey:", languages, ns("AppleLanguages"))
+	send(defaults, "setVolatileDomain:forName:", domain, ns("NSArgumentDomain"))
 	application := send(class("NSApplication"), "sharedApplication")
 	send(application, "setActivationPolicy:", 0)
 	const width, height = 600.0, 628.0
@@ -152,7 +152,7 @@ func runWindow(app *workflow) error {
 	if window == 0 {
 		return errors.New("could not create the window")
 	}
-	send(window, "setTitle:", ns(uiText(appTitle)))
+	send(window, "setTitle:", ns(appTitle))
 	send(window, "setReleasedWhenClosed:", false)
 	send(window, "center")
 	if err := registerClasses(app); err != nil {
@@ -173,7 +173,7 @@ func runWindow(app *workflow) error {
 		{Cmd: selector("tick:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { app.poll() }},
 		{Cmd: selector("windowShouldClose:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) bool {
 			if app.busy() {
-				app.say(toneBusy, uiText("Please wait for the current task to finish, or click Cancel first."))
+				app.say(toneBusy, "Please wait for the current task to finish, or click Cancel first.")
 				return false
 			}
 			return true
@@ -206,10 +206,10 @@ func runWindow(app *workflow) error {
 	body := systemFont(13, 0)
 	primary, secondary := colour("labelColor"), colour("secondaryLabelColor")
 	cardFill, cardBorder := colour("controlBackgroundColor"), colour("separatorColor")
-	addLabel(root, uiText(appTitle), frame(24, 18, 552, 36), systemFont(24, 0.4), primary, false)
+	addLabel(root, appTitle, frame(24, 18, 552, 36), systemFont(24, 0.4), primary, false)
 
 	button := func(index int, x, y, w2, h float64) {
-		b := send(class("NSButton"), "buttonWithTitle:target:action:", ns(uiText(buttonLabels[index])), target, selector("action:"))
+		b := send(class("NSButton"), "buttonWithTitle:target:action:", ns(buttonLabels[index]), target, selector("action:"))
 		send(b, "setTag:", index)
 		send(b, "setFrame:", frame(x, y, w2, h))
 		send(root, "addSubview:", b)
@@ -219,21 +219,21 @@ func runWindow(app *workflow) error {
 		addBox(root, frame(24, top, 552, h), cardFill, cardBorder)
 		addLabel(root, heading, frame(42, top+14, 516, 18), systemFont(12, 0.4), colour("systemBlueColor"), false)
 	}
-	section(70, 136, uiText(keyHeading))
+	section(70, 136, keyHeading)
 	w.keyName = addLabel(root, "", frame(42, 36+70, 516, 20), systemFont(14, 0.3), primary, false)
 	w.keyDetail = addLabel(root, "", frame(42, 60+70, 516, 18), body, secondary, false)
 	button(buttonChooseKey, 38, 156, 136, 32)
 	button(buttonCreateKey, 176, 156, 160, 32)
 
-	section(220, 164, uiText(filesHeading))
+	section(220, 164, filesHeading)
 	w.filesName = addLabel(root, "", frame(42, 256, 516, 20), systemFont(14, 0.3), primary, false)
 	w.filesDetail = addLabel(root, "", frame(42, 280, 516, 18), body, secondary, false)
 	button(buttonAddFiles, 38, 306, 120, 32)
 	button(buttonAddFolder, 160, 306, 130, 32)
 	button(buttonClear, 292, 306, 110, 32)
-	addLabel(root, uiText(filesHint), frame(42, 350, 516, 18), systemFont(11, 0), secondary, false)
+	addLabel(root, filesHint, frame(42, 350, 516, 18), systemFont(11, 0), secondary, false)
 
-	section(398, 104, uiText(actionHeading))
+	section(398, 104, actionHeading)
 	button(buttonEncrypt, 38, 436, 140, 40)
 	send(w.controls[buttonEncrypt], "setKeyEquivalent:", ns("\r"))
 	button(buttonDecrypt, 182, 436, 140, 40)
@@ -318,7 +318,7 @@ func openPanel(title string, files, folders, multiple bool, prompt string) objc.
 }
 
 func (w *macWindow) pickKey(title string) string {
-	panel := openPanel(title, true, false, false, uiText("Use this key"))
+	panel := openPanel(title, true, false, false, "Use this key")
 	if send(panel, "runModal") != 1 {
 		return ""
 	}
@@ -326,7 +326,7 @@ func (w *macWindow) pickKey(title string) string {
 }
 
 func (w *macWindow) pickFiles(title string) []string {
-	panel := openPanel(title, true, false, true, uiText("Add"))
+	panel := openPanel(title, true, false, true, "Add")
 	if send(panel, "runModal") != 1 {
 		return nil
 	}
@@ -339,7 +339,7 @@ func (w *macWindow) pickFiles(title string) []string {
 }
 
 func (w *macWindow) pickFolder(title, start string) string {
-	panel := openPanel(title, false, true, false, uiText("Select folder"))
+	panel := openPanel(title, false, true, false, "Select folder")
 	directory(panel, start)
 	if send(panel, "runModal") != 1 {
 		return ""
@@ -378,12 +378,12 @@ func newAlert(heading, message, accept string, warn bool) objc.ID {
 		send(alert, "setAlertStyle:", 2)
 	}
 	send(alert, "addButtonWithTitle:", ns(accept))
-	send(alert, "addButtonWithTitle:", ns(uiText("Cancel")))
+	send(alert, "addButtonWithTitle:", ns("Cancel"))
 	return alert
 }
 
 func (w *macWindow) unlock(keyName string, retry bool) ([]byte, error) {
-	alert := newAlert(uiText("Unlock your key"), unlockMessage(keyName, retry), uiText("Unlock"), retry)
+	alert := newAlert("Unlock your key", unlockMessage(keyName, retry), "Unlock", retry)
 	defer send(alert, "release")
 	accessory := newView(300, 24)
 	field := secureField(accessory, frame(0, 0, 300, 24))
@@ -410,19 +410,19 @@ func (w *macWindow) create() ([]byte, error) {
 }
 
 func (w *macWindow) createOnce() ([]byte, bool, error) {
-	alert := newAlert(uiText("Protect your new key"), uiText(createIntro), uiText("Create key"), false)
+	alert := newAlert("Protect your new key", createIntro, "Create key", false)
 	defer send(alert, "release")
 	const width = 320.0
 	rules, _ := passphraseStatus(nil, nil)
 	height := 4*22 + 24 + float64(len(rules))*20 + 16
 	accessory := newView(width, height)
 	body, secondary := systemFont(13, 0), colour("secondaryLabelColor")
-	addLabel(accessory, uiText("Passphrase"), frame(0, 0, width, 18), body, colour("labelColor"), false)
+	addLabel(accessory, "Passphrase", frame(0, 0, width, 18), body, colour("labelColor"), false)
 	first := secureField(accessory, frame(0, 20, width, 24))
-	addLabel(accessory, uiText("Type it again to confirm"), frame(0, 52, width, 18), body, colour("labelColor"), false)
+	addLabel(accessory, "Type it again to confirm", frame(0, 52, width, 18), body, colour("labelColor"), false)
 	second := secureField(accessory, frame(0, 72, width, 24))
 	send(first, "setNextKeyView:", second)
-	addLabel(accessory, uiText("Your passphrase needs:"), frame(0, 108, width, 18), systemFont(13, 0.3), colour("labelColor"), false)
+	addLabel(accessory, "Your passphrase needs:", frame(0, 108, width, 18), systemFont(13, 0.3), colour("labelColor"), false)
 	labels := make([]objc.ID, len(rules))
 	for i := range rules {
 		labels[i] = addLabel(accessory, "", frame(6, 130+float64(i)*20, width-6, 18), systemFont(12, 0), secondary, false)
@@ -464,9 +464,9 @@ func (w *macWindow) createOnce() ([]byte, bool, error) {
 func (w *macWindow) confirmZip() bool {
 	alert := send(class("NSAlert"), "new")
 	defer send(alert, "release")
-	send(alert, "setMessageText:", ns(uiText(zipTitle)))
-	send(alert, "setInformativeText:", ns(uiText(zipQuestion)))
-	send(alert, "addButtonWithTitle:", ns(uiText("Save separately")))
-	send(alert, "addButtonWithTitle:", ns(uiText("Package as ZIP")))
+	send(alert, "setMessageText:", ns(zipTitle))
+	send(alert, "setInformativeText:", ns(zipQuestion))
+	send(alert, "addButtonWithTitle:", ns("Save separately"))
+	send(alert, "addButtonWithTitle:", ns("Package as ZIP"))
 	return send(alert, "runModal") == 1001
 }

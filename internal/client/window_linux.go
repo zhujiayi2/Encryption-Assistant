@@ -192,7 +192,9 @@ func iconPath() string {
 }
 
 func runWindow(app *workflow) error {
-	uiLanguage = supportedLanguage(linuxLocale(os.Getenv))
+	// Limit localisation of GTK-owned controls to this process.
+	_ = os.Setenv("LANGUAGE", "en_SG:en")
+	_ = os.Setenv("LC_MESSAGES", "C")
 	lib, err := purego.Dlopen("libgtk-3.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {
 		return fmt.Errorf("could not load GTK 3, which the desktop app needs (the command line still works): %w", err)
@@ -235,7 +237,7 @@ func runWindow(app *workflow) error {
 	addProvider(screen(), provider, 600)
 
 	w.window = windowNew(0)
-	g.windowTitle(w.window, uiText(appTitle))
+	g.windowTitle(w.window, appTitle)
 	// Use the icon built into the program, so it also shows when the app
 	// was not installed from the .deb package.
 	if path := iconPath(); path == "" || iconFile(path, 0) == 0 {
@@ -263,14 +265,14 @@ func runWindow(app *workflow) error {
 	g.containerAdd(w.window, root)
 
 	title := w.label("", "ea-title")
-	g.setText(title, uiText(appTitle))
+	g.setText(title, appTitle)
 	g.pack(root, title, 0, 0, 0)
 
 	click := purego.NewCallback(func(_ uintptr, index uintptr) {
 		app.action(int(index))
 	})
 	button := func(row uintptr, index int, classes ...string) {
-		b := g.buttonNew(uiText(buttonLabels[index]))
+		b := g.buttonNew(buttonLabels[index])
 		for _, c := range classes {
 			w.class(b, c)
 		}
@@ -301,11 +303,11 @@ func runWindow(app *workflow) error {
 	}
 
 	var keyRow, filesRow uintptr
-	_, w.keyName, w.keyDetail, keyRow = card(uiText(keyHeading), "")
+	_, w.keyName, w.keyDetail, keyRow = card(keyHeading, "")
 	button(keyRow, buttonChooseKey)
 	button(keyRow, buttonCreateKey)
 
-	_, w.filesName, w.filesDetail, filesRow = card(uiText(filesHeading), uiText(filesHint))
+	_, w.filesName, w.filesDetail, filesRow = card(filesHeading, filesHint)
 	button(filesRow, buttonAddFiles)
 	button(filesRow, buttonAddFolder)
 	button(filesRow, buttonClear)
@@ -313,7 +315,7 @@ func runWindow(app *workflow) error {
 	actionCard := g.boxNew(1, 6)
 	w.class(actionCard, "ea-card")
 	g.pack(root, actionCard, 0, 0, 0)
-	g.pack(actionCard, w.label(uiText(actionHeading), "ea-step"), 0, 0, 0)
+	g.pack(actionCard, w.label(actionHeading, "ea-step"), 0, 0, 0)
 	actionRow := g.boxNew(0, 10)
 	g.marginTop(actionRow, 4)
 	g.pack(actionCard, actionRow, 0, 0, 0)
@@ -327,7 +329,7 @@ func runWindow(app *workflow) error {
 	g.pack(w.statusBox, statusRow, 0, 0, 0)
 	w.status = w.label("", "")
 	g.pack(statusRow, w.status, 1, 1, 0)
-	cancel := g.buttonNew(uiText(buttonLabels[buttonCancel]))
+	cancel := g.buttonNew(buttonLabels[buttonCancel])
 	w.class(cancel, "destructive-action")
 	g.connect(cancel, "clicked", click, uintptr(buttonCancel), 0, 0)
 	g.noShowAll(cancel, 1)
@@ -342,7 +344,7 @@ func runWindow(app *workflow) error {
 	app.refresh()
 	g.connect(w.window, "delete-event", purego.NewCallback(func(_, _, _ uintptr) int32 {
 		if app.busy() {
-			app.say(toneBusy, uiText("Please wait for the current task to finish, or click Cancel first."))
+			app.say(toneBusy, "Please wait for the current task to finish, or click Cancel first.")
 			return 1
 		}
 		quit()
@@ -420,7 +422,7 @@ func boolInt(b bool) int32 {
 }
 
 func (w *gtkWindow) chooser(title string, action int32, accept string) uintptr {
-	return w.gtk.nativeNew(title, w.window, action, accept, uiText("Cancel"))
+	return w.gtk.nativeNew(title, w.window, action, accept, "Cancel")
 }
 
 func (w *gtkWindow) finish(dialog uintptr) {
@@ -438,7 +440,7 @@ func (w *gtkWindow) filename(dialog uintptr) string {
 }
 
 func (w *gtkWindow) pickKey(title string) string {
-	dialog := w.chooser(title, 0, uiText("Use this key"))
+	dialog := w.chooser(title, 0, "Use this key")
 	defer w.finish(dialog)
 	if w.gtk.nativeRun(dialog) != -3 {
 		return ""
@@ -447,7 +449,7 @@ func (w *gtkWindow) pickKey(title string) string {
 }
 
 func (w *gtkWindow) pickFiles(title string) []string {
-	dialog := w.chooser(title, 0, uiText("Add"))
+	dialog := w.chooser(title, 0, "Add")
 	defer w.finish(dialog)
 	w.gtk.selectMultiple(dialog, 1)
 	if w.gtk.nativeRun(dialog) != -3 {
@@ -465,7 +467,7 @@ func (w *gtkWindow) pickFiles(title string) []string {
 }
 
 func (w *gtkWindow) pickFolder(title, start string) string {
-	dialog := w.chooser(title, 2, uiText("Select folder"))
+	dialog := w.chooser(title, 2, "Select folder")
 	defer w.finish(dialog)
 	if start != "" {
 		w.gtk.currentFolder(dialog, start)
@@ -477,7 +479,7 @@ func (w *gtkWindow) pickFolder(title, start string) string {
 }
 
 func (w *gtkWindow) save(title, dir, name string) string {
-	dialog := w.chooser(title, 1, uiText("Save"))
+	dialog := w.chooser(title, 1, "Save")
 	defer w.finish(dialog)
 	if dir != "" {
 		w.gtk.currentFolder(dialog, dir)
@@ -502,7 +504,7 @@ func (w *gtkWindow) newPassphraseDialog(title, heading, message, accept string, 
 	g.transient(d.dialog, w.window)
 	g.modal(d.dialog, 1)
 	g.resizable(d.dialog, 0)
-	g.addButton(d.dialog, uiText("Cancel"), -6)
+	g.addButton(d.dialog, "Cancel", -6)
 	ok := g.addButton(d.dialog, accept, -5)
 	w.class(ok, "suggested-action")
 	g.defaultResponse(d.dialog, -5)
@@ -532,7 +534,7 @@ func (w *gtkWindow) newPassphraseDialog(title, heading, message, accept string, 
 
 func (w *gtkWindow) addShowToggle(d *passphraseDialog) {
 	g := &w.gtk
-	check := g.checkNew(uiText("Show passphrase"))
+	check := g.checkNew("Show passphrase")
 	g.connect(check, "toggled", w.toggledCallback, 0, 0, 0)
 	g.pack(d.body, check, 0, 0, 0)
 	w.onToggled = func() {
@@ -548,7 +550,7 @@ func (w *gtkWindow) entryValue(entry uintptr) []byte {
 }
 
 func (w *gtkWindow) unlock(keyName string, retry bool) ([]byte, error) {
-	d := w.newPassphraseDialog(uiText("Unlock key"), uiText("Unlock your key"), unlockMessage(keyName, retry), uiText("Unlock"), []string{uiText("Passphrase")})
+	d := w.newPassphraseDialog("Unlock key", "Unlock your key", unlockMessage(keyName, retry), "Unlock", []string{"Passphrase"})
 	if retry {
 		w.class(d.message, "ea-warning")
 	}
@@ -586,9 +588,9 @@ func (w *gtkWindow) runWith(d *passphraseDialog, read func()) bool {
 
 func (w *gtkWindow) create() ([]byte, error) {
 	g := &w.gtk
-	d := w.newPassphraseDialog(uiText("Create a passphrase"), uiText("Protect your new key"), uiText(createIntro), uiText("Create key"),
-		[]string{uiText("Passphrase"), uiText("Type it again to confirm")})
-	needs := w.label(uiText("Your passphrase needs:"), "")
+	d := w.newPassphraseDialog("Create a passphrase", "Protect your new key", createIntro, "Create key",
+		[]string{"Passphrase", "Type it again to confirm"})
+	needs := w.label("Your passphrase needs:", "")
 	g.marginTop(needs, 8)
 	g.pack(d.body, needs, 0, 0, 0)
 	rules, _ := passphraseStatus(nil, nil)
@@ -663,7 +665,7 @@ func registerGTKDrop(w *gtkWindow, app *workflow) error {
 				break
 			}
 			if index == maxItems {
-				app.say(toneError, uiFormat("You can drop up to %d items at a time.", maxItems))
+				app.say(toneError, fmt.Sprintf("You can drop up to %d items at a time.", maxItems))
 				return
 			}
 			value, err := url.Parse(string(unsafe.Slice(raw, w.gtk.length(raw))))
@@ -681,13 +683,13 @@ func (w *gtkWindow) confirmZip() bool {
 	g := &w.gtk
 	dialog := g.dialogNew()
 	defer g.destroy(dialog)
-	g.windowTitle(dialog, uiText(zipTitle))
+	g.windowTitle(dialog, zipTitle)
 	g.transient(dialog, w.window)
 	g.modal(dialog, 1)
-	g.addButton(dialog, uiText("Save separately"), -9)
-	g.addButton(dialog, uiText("Package as ZIP"), -8)
+	g.addButton(dialog, "Save separately", -9)
+	g.addButton(dialog, "Package as ZIP", -8)
 	g.defaultResponse(dialog, -9)
-	label := w.label(uiText(zipQuestion), "")
+	label := w.label(zipQuestion, "")
 	g.maxWidth(label, 48)
 	content := g.contentArea(dialog)
 	g.border(content, 18)

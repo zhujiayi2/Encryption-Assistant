@@ -24,21 +24,19 @@ import (
 var version = "dev"
 
 const usage = `  encryption-assistant ui
-  encryption-assistant keygen [-protect] -out file.key
-  encryption-assistant keyprotect -key file.key -out protected.key
-  encryption-assistant encrypt -key file.key -in report.pdf -out report-en.pdf
-  encryption-assistant encrypt-envelope [-pad] -key file.key -in report.pdf -out report-en.pdf
-  encryption-assistant encrypt-dir -key file.key -in folder -out folder-en.tar
-  encryption-assistant decrypt -key file.key -in report-en.pdf -out output
-  encryption-assistant verify -key file.key -in report-en.pdf
+  encryption-assistant keygen -out file.key
+  encryption-assistant encrypt -key file.key -in report.pdf -out-dir directory
+  encryption-assistant encrypt-dir -key file.key -in folder -out-dir directory
+  encryption-assistant decrypt -key file.key -in Memo-4827160359.pdf -out-dir directory
+  encryption-assistant verify -key file.key -in Memo-4827160359.pdf
   encryption-assistant encrypt-batch -key file.key -out dir -- file1 file2
-  encryption-assistant decrypt-batch -key file.key -out dir -- file1-en file2-en
+  encryption-assistant decrypt-batch -key file.key -out dir -- Memo-4827160359.pdf Memo-2140257953.txt
   encryption-assistant update -trust-key update.pub [-out update.zip]
 
 Starting without arguments opens the desktop app.
 
-New key passphrases need at least 8 characters, including an uppercase
-letter, a lowercase letter and a special character (e.g. ! @ # $ % & *).
+Use a long, unique passphrase for each protected key file.
+The minimum is 16 characters with uppercase, lowercase and a special character.
 `
 
 func main() {
@@ -53,10 +51,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-}
-
-func run(args []string) error {
-	return runOperation(context.Background(), args, nil, readPassphrase)
 }
 
 func runOperation(ctx context.Context, args []string, progress func(int), prompt func(string) ([]byte, error)) error {
@@ -82,26 +76,19 @@ func runOperation(ctx context.Context, args []string, progress func(int), prompt
 		return nil
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	var inputPath, outputPath, keyPath string
-	var protect, pad bool
+	var inputPath, outputPath, outputDir, keyPath string
 	switch command {
 	case "ui":
 	case "keygen":
 		flags.StringVar(&outputPath, "out", "", "new key file")
-		flags.BoolVar(&protect, "protect", false, "protect the new key with a passphrase")
-	case "keyprotect":
-		flags.StringVar(&outputPath, "out", "", "new protected key file")
-		flags.StringVar(&keyPath, "key", "", "existing key file")
 	case "encrypt-batch", "decrypt-batch":
 		flags.StringVar(&outputPath, "out", "", "destination directory")
 		flags.StringVar(&keyPath, "key", "", "key file")
-	case "encrypt", "encrypt-envelope", "encrypt-dir", "decrypt", "verify":
+	case "encrypt", "encrypt-dir", "decrypt", "verify":
 		flags.StringVar(&inputPath, "in", "", "input file")
-		if command == "encrypt-envelope" {
-			flags.BoolVar(&pad, "pad", false, "pad the encrypted payload length")
-		}
 		if command != "verify" {
-			flags.StringVar(&outputPath, "out", "", "new output file")
+			flags.StringVar(&outputPath, "out", "", "explicit output file")
+			flags.StringVar(&outputDir, "out-dir", "", "save in this directory using the automatic name")
 		}
 		flags.StringVar(&keyPath, "key", "", "key file")
 	default:
@@ -120,9 +107,25 @@ func runOperation(ctx context.Context, args []string, progress func(int), prompt
 	if command == "ui" {
 		return client.Run(runOperation)
 	}
-	if command != "verify" && !batch {
+	if outputDir != "" {
+		if outputPath != "" {
+			return errors.New("choose either -out or -out-dir")
+		}
+		if err := checkOutputDir(outputDir); err != nil {
+			return err
+		}
+		if command != "decrypt" {
+			ext := output.OriginalExtension(inputPath)
+			if command == "encrypt-dir" {
+				ext = ".enc"
+			}
+			outputPath = filepath.Join(outputDir, output.EncryptedName(ext))
+			outputDir = ""
+		}
+	}
+	if command != "verify" && !batch && outputDir == "" {
 		if outputPath == "" {
-			return errors.New("-out is required")
+			return errors.New("-out or -out-dir is required")
 		}
 		if err := output.Check(outputPath); err != nil {
 			return err
@@ -134,45 +137,41 @@ func runOperation(ctx context.Context, args []string, progress func(int), prompt
 		if err != nil {
 			return err
 		}
-		return saveKey(ctx, outputPath, key, protect || rules.RequireProtectedKeys, prompt)
+		return saveKey(ctx, outputPath, key, prompt)
 	}
-	if keyPath == "" || (command != "keyprotect" && !batch && inputPath == "") {
+	if keyPath == "" || (!batch && inputPath == "") {
 		return errors.New("a key file and, for file operations, -in are required")
 	}
-	key, err := loadKey(keyPath, prompt, rules.RequireProtectedKeys && command != "keyprotect")
+	key, err := loadKey(keyPath, prompt)
 	defer clear(key[:])
 	if err != nil {
 		return err
 	}
-	if command == "keyprotect" {
-		return saveKey(ctx, outputPath, key, true, prompt)
-	}
 	if batch {
-		return runBatch(ctx, strings.TrimSuffix(command, "-batch"), flags.Args(), outputPath, key, rules.RequirePaddedEnvelope)
+		return runBatch(ctx, strings.TrimSuffix(command, "-batch"), flags.Args(), outputPath, key)
 	}
-	if pad || (rules.RequirePaddedEnvelope && (command == "encrypt" || command == "encrypt-envelope")) {
-		command = "encrypt-envelope-padded"
-	}
-	if rules.RequirePaddedEnvelope && command == "encrypt-dir" {
-		command = "encrypt-dir-padded"
-	}
-	return runFile(ctx, command, inputPath, outputPath, key, progress)
+	return runFile(ctx, command, inputPath, outputPath, outputDir, key, progress)
 }
 
-func runBatch(ctx context.Context, command string, inputs []string, destination string, key container.Key, requirePadding bool) error {
-	defer clear(key[:])
-	if len(inputs) == 0 || destination == "" {
-		return errors.New("batch operation requires -out and at least one input")
-	}
+func checkOutputDir(destination string) error {
 	dir, err := os.Stat(destination)
 	if err != nil {
 		return err
 	}
 	if !dir.IsDir() {
-		return errors.New("batch output must be a directory")
+		return errors.New("output must be a directory")
 	}
-	outputs := make([]string, 0, len(inputs))
-	seen := make(map[string]bool)
+	return nil
+}
+
+func runBatch(ctx context.Context, command string, inputs []string, destination string, key container.Key) error {
+	defer clear(key[:])
+	if len(inputs) == 0 || destination == "" {
+		return errors.New("batch operation requires -out and at least one input")
+	}
+	if err := checkOutputDir(destination); err != nil {
+		return err
+	}
 	for _, source := range inputs {
 		info, err := os.Stat(source)
 		if err != nil {
@@ -181,41 +180,24 @@ func runBatch(ctx context.Context, command string, inputs []string, destination 
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("input must be a regular file: %s", source)
 		}
-		name := filepath.Base(source)
-		target := output.EncryptedName(name)
-		if command == "decrypt" {
-			target = output.DecryptedName(name)
-		}
-		if target == "." || target == ".." {
-			return fmt.Errorf("invalid batch output name: %s", target)
-		}
-		// Detect case-only duplicates before processing, including on volumes with
-		// case-insensitive filename matching.
-		canonical := strings.ToLower(target)
-		if seen[canonical] {
-			return fmt.Errorf("duplicate output name: %s", target)
-		}
-		seen[canonical] = true
-		path := filepath.Join(destination, target)
-		if err := output.Check(path); err != nil {
-			return err
-		}
-		outputs = append(outputs, path)
-	}
-	if command == "encrypt" && requirePadding {
-		command = "encrypt-envelope-padded"
 	}
 	for i, source := range inputs {
-		if err := runFile(ctx, command, source, outputs[i], key, nil); err != nil {
+		var path, dir string
+		if command == "decrypt" {
+			dir = destination
+		} else {
+			path = filepath.Join(destination, output.EncryptedName(output.OriginalExtension(source)))
+		}
+		if err := runFile(ctx, command, source, path, dir, key, nil); err != nil {
 			return fmt.Errorf("processed %d of %d files; %s: %w", i, len(inputs), source, err)
 		}
 	}
 	return nil
 }
 
-func runFile(ctx context.Context, command, inputPath, outputPath string, key container.Key, progress func(int)) error {
+func runFile(ctx context.Context, command, inputPath, outputPath, outputDir string, key container.Key, progress func(int)) error {
 	defer clear(key[:])
-	if command == "encrypt-dir" || command == "encrypt-dir-padded" {
+	if command == "encrypt-dir" {
 		input, err := folder.Open(inputPath)
 		if err != nil {
 			return err
@@ -225,10 +207,7 @@ func runFile(ctx context.Context, command, inputPath, outputPath string, key con
 			archive, stop := input.Stream(ctx)
 			defer stop()
 			reader := &operationReader{ctx: ctx, source: archive, total: uint64(input.Size), progress: progress}
-			if command == "encrypt-dir-padded" {
-				return container.EncryptPaddedEnvelope(dst, reader, input.Size, key)
-			}
-			return container.Encrypt(dst, reader, input.Size, key)
+			return container.EncryptPrivateEnvelope(dst, reader, input.Size, filepath.Base(inputPath)+".tar", key)
 		})
 	}
 	src, err := os.Open(inputPath)
@@ -256,21 +235,23 @@ func runFile(ctx context.Context, command, inputPath, outputPath string, key con
 	}
 	verified := sha256.New()
 	if command == "decrypt" {
-		if err := container.Verify(io.TeeReader(reader, verified), key); err != nil {
+		name, err := container.DecryptWithName(io.Discard, io.TeeReader(reader, verified), key)
+		if err != nil {
 			return errors.Join(err, ctx.Err())
+		}
+		if outputDir != "" {
+			if !container.ValidOriginalName(name) {
+				return errors.New("the original name is not valid on this system; choose an explicit output filename with -out")
+			}
+			outputPath = filepath.Join(outputDir, name)
 		}
 		if _, err := src.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
 	}
 	return output.WriteContext(ctx, outputPath, func(dst io.Writer) error {
-		switch command {
-		case "encrypt":
-			return container.Encrypt(dst, reader, info.Size(), key)
-		case "encrypt-envelope":
-			return container.EncryptEnvelope(dst, reader, info.Size(), key)
-		case "encrypt-envelope-padded":
-			return container.EncryptPaddedEnvelope(dst, reader, info.Size(), key)
+		if command != "decrypt" {
+			return container.EncryptPrivateEnvelope(dst, reader, info.Size(), filepath.Base(inputPath), key)
 		}
 		current := sha256.New()
 		if err := container.Decrypt(dst, io.TeeReader(reader, current), key); err != nil {
@@ -284,7 +265,7 @@ func runFile(ctx context.Context, command, inputPath, outputPath string, key con
 }
 
 // loadKey opens a key file, asking again when a passphrase is wrong.
-func loadKey(path string, prompt func(string) ([]byte, error), requireProtection bool) (container.Key, error) {
+func loadKey(path string, prompt func(string) ([]byte, error)) (container.Key, error) {
 	text := client.PromptUnlock
 	for attempt := 1; ; attempt++ {
 		keyFile, err := os.Open(path)
@@ -292,10 +273,10 @@ func loadKey(path string, prompt func(string) ([]byte, error), requireProtection
 			return container.Key{}, err
 		}
 		asked := false
-		key, err := container.LoadKeyRequiringProtection(keyFile, func() ([]byte, error) {
+		key, err := container.LoadKey(keyFile, func() ([]byte, error) {
 			asked = true
 			return prompt(text)
-		}, requireProtection)
+		})
 		keyFile.Close()
 		if err == nil || !asked || attempt == passphraseAttempts || !errors.Is(err, container.ErrInvalidKeyFile) {
 			return key, err
@@ -308,19 +289,16 @@ func loadKey(path string, prompt func(string) ([]byte, error), requireProtection
 // key creation gives up.
 const passphraseAttempts = 3
 
-func saveKey(ctx context.Context, path string, key container.Key, protect bool, prompt func(string) ([]byte, error)) error {
+func saveKey(ctx context.Context, path string, key container.Key, prompt func(string) ([]byte, error)) error {
 	defer clear(key[:])
-	data := key[:]
-	if protect {
-		passphrase, err := newPassphrase(prompt)
-		defer clear(passphrase)
-		if err != nil {
-			return err
-		}
-		data, err = container.ProtectKey(key, passphrase)
-		if err != nil {
-			return err
-		}
+	passphrase, err := newPassphrase(prompt)
+	defer clear(passphrase)
+	if err != nil {
+		return err
+	}
+	data, err := container.ProtectKey(key, passphrase)
+	if err != nil {
+		return err
 	}
 	return output.WriteContext(ctx, path, func(dst io.Writer) error {
 		_, err := dst.Write(data)

@@ -8,10 +8,13 @@ import (
 
 func TestProtectedKey(t *testing.T) {
 	key := Key{1, 84, 9}
-	const password = "Battery-canoe 42"
+	const password = "Battery-canoe example 42"
 	protected, err := ProtectKey(key, []byte(password))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(protected, []byte(keyFileMagic)) {
+		t.Fatal("new key does not use the current Argon2id profile")
 	}
 	other, err := ProtectKey(key, []byte(password))
 	if err != nil {
@@ -39,11 +42,8 @@ func TestProtectedKey(t *testing.T) {
 func TestKeyFileValidation(t *testing.T) {
 	key := Key{5}
 	unexpectedPrompt := func() ([]byte, error) { t.Fatal("unexpected passphrase prompt"); return nil, nil }
-	decoded, err := LoadKey(bytes.NewReader(key[:]), unexpectedPrompt)
-	if err != nil || decoded != key {
-		t.Fatalf("raw key: %v", err)
-	}
-	for _, data := range [][]byte{nil, make([]byte, keyFileSize), make([]byte, keyFileSize+1)} {
+
+	for _, data := range [][]byte{nil, key[:], make([]byte, keyFileSize), make([]byte, keyFileSize+1)} {
 		if _, err := LoadKey(bytes.NewReader(data), unexpectedPrompt); !errors.Is(err, ErrInvalidKeyFile) {
 			t.Fatalf("accepted malformed key file: %v", err)
 		}
@@ -55,17 +55,17 @@ func TestKeyFileValidation(t *testing.T) {
 
 func TestPassphraseRules(t *testing.T) {
 	for passphrase, ok := range map[string]bool{
-		"Abcdef1!":            true,
-		"Kopi-O kosong":       true,
-		"Hello#World":         true,
-		"Ünïcode€x":           true,
-		"Abc!":                false, // too short
-		"abcdefg!":            false, // no uppercase
-		"ABCDEFG!":            false, // no lowercase
-		"Abcdefgh":            false, // no special character
-		"Abcdefg1":            false, // digits are not special characters
-		"Abcdefg h":           false, // spaces are not special characters
-		"battery canoe maple": false,
+		"Abcdef1! More Words":   true,
+		"Kopi-O kosong Example": true,
+		"Hello#World-example":   true,
+		"Ünïcode€x More Words":  true,
+		"Abc!":                  false, // too short
+		"abcdefg!":              false, // no uppercase
+		"ABCDEFG!":              false, // no lowercase
+		"Abcdefgh":              false, // no special character
+		"Abcdefg1":              false, // digits are not special characters
+		"Abcdefg h":             false, // spaces are not special characters
+		"battery canoe maple":   false,
 	} {
 		err := ValidatePassphrase([]byte(passphrase))
 		if (err == nil) != ok {
@@ -81,21 +81,16 @@ func TestPassphraseRules(t *testing.T) {
 	}
 }
 
-func TestLegacyPassphraseStillUnlocks(t *testing.T) {
-	// Keys created before v0.3.0 used a 16-character minimum with no
-	// character-class rules. They must keep unlocking.
-	key := Key{7}
-	aead, err := keyFileCipher([]byte("battery canoe forest maple spill"), make([]byte, keySaltSize))
-	if err != nil {
-		t.Fatal(err)
-	}
-	header := make([]byte, keyHeaderSize, keyFileSize)
-	copy(header, keyFileMagic)
-	protected := aead.Seal(header, header[keyHeaderSize-keyNonceSize:], key[:], header)
-	decoded, err := LoadKey(bytes.NewReader(protected), func() ([]byte, error) {
-		return []byte("battery canoe forest maple spill"), nil
-	})
-	if err != nil || decoded != key {
-		t.Fatalf("legacy key: %v", err)
+func TestRejectPreviousKeyVersions(t *testing.T) {
+	for _, magic := range []string{"EAFKEY1\n", "EAFKEY2\n"} {
+		previous := make([]byte, keyFileSize)
+		copy(previous, magic)
+		_, err := LoadKey(bytes.NewReader(previous), func() ([]byte, error) {
+			t.Fatal("an older key must be rejected before prompting")
+			return nil, nil
+		})
+		if !errors.Is(err, ErrInvalidKeyFile) {
+			t.Fatalf("%q: %v", magic, err)
+		}
 	}
 }

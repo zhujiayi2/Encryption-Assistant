@@ -113,7 +113,7 @@ func TestWindowsPassphraseDialogs(t *testing.T) {
 		{"unlock cancelled", func() ([]byte, error) { return w.unlock("my.key", false) }, nil, ""},
 		{"unlock", func() ([]byte, error) { return w.unlock("my.key", false) }, []string{"secret"}, "secret"},
 		{"unlock retry", func() ([]byte, error) { return w.unlock("my.key", true) }, []string{"again"}, "again"},
-		{"create", w.create, []string{"Battery-canoe 42", "Battery-canoe 42"}, "Battery-canoe 42"},
+		{"create", w.create, []string{"Battery-canoe example 42", "Battery-canoe example 42"}, "Battery-canoe example 42"},
 	}
 	for _, c := range direct {
 		done := make(chan error, 1)

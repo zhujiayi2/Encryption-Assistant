@@ -17,7 +17,6 @@ const (
 	KeySize    = 32
 	ChunkSize  = 1 << 20
 	headerSize = 32
-	magic      = "EAFENC3\n"
 	tagSize    = 16
 )
 
@@ -43,53 +42,11 @@ func requireEOF(r io.Reader) error {
 	return err
 }
 
-func Encrypt(dst io.Writer, src io.Reader, size int64, key Key) error {
-	if size < 0 {
-		return errors.New("invalid input size")
-	}
-	var header [headerSize]byte
-	copy(header[:8], magic)
-	if _, err := rand.Read(header[8:24]); err != nil {
-		return err
-	}
-	binary.LittleEndian.PutUint64(header[24:], uint64(size))
-	if _, err := dst.Write(header[:]); err != nil {
-		return err
-	}
-	return process(dst, src, header, uint64(size), key, true)
-}
-
 // Decrypt writes authenticated chunks to dst. Callers must stage dst and expose
 // it only after success, since a later chunk or trailing data may be invalid.
 func Decrypt(dst io.Writer, src io.Reader, key Key) error {
-	defer clear(key[:])
-	var header [headerSize]byte
-	if _, err := io.ReadFull(src, header[:8]); err != nil {
-		return ErrInvalid
-	}
-	switch string(header[:8]) {
-	case envelopeMagic:
-		return decryptEnvelope(dst, src, header[:8], key)
-	case magic:
-		if _, err := io.ReadFull(src, header[8:]); err != nil {
-			return ErrInvalid
-		}
-	default:
-		return ErrInvalid
-	}
-	return decryptPayload(dst, src, header, key)
-}
-
-func decryptPayload(dst io.Writer, src io.Reader, header [headerSize]byte, key Key) error {
-	defer clear(key[:])
-	if string(header[:8]) != magic {
-		return ErrInvalid
-	}
-	size := binary.LittleEndian.Uint64(header[24:])
-	if size > uint64(1<<63-1) {
-		return ErrInvalid
-	}
-	return process(dst, src, header, size, key, false)
+	_, err := DecryptWithName(dst, src, key)
+	return err
 }
 
 // Verify authenticates the complete container without writing plaintext.
@@ -114,7 +71,7 @@ func process(dst io.Writer, src io.Reader, header [headerSize]byte, size uint64,
 	for index := uint64(0); ; index++ {
 		binary.LittleEndian.PutUint64(aad[headerSize:], index)
 		binary.LittleEndian.PutUint64(nonce[4:], index)
-		chunkKey, err := hkdf.Expand(sha256.New, root, "EAF3 AES-256-GCM"+string(aad[headerSize:]), KeySize)
+		chunkKey, err := hkdf.Expand(sha256.New, root, "EAF5 AES-256-GCM"+string(aad[headerSize:]), KeySize)
 		if err != nil {
 			return err
 		}
@@ -143,8 +100,10 @@ func process(dst io.Writer, src io.Reader, header [headerSize]byte, size uint64,
 				return ErrInvalid
 			}
 		}
-		if _, err := dst.Write(record); err != nil {
+		if n, err := dst.Write(record); err != nil {
 			return err
+		} else if n != len(record) {
+			return io.ErrShortWrite
 		}
 		size -= length
 		if size == 0 {

@@ -16,12 +16,31 @@ import (
 	"encryption-assistant/internal/container"
 )
 
+func run(args []string) error {
+	return runOperation(context.Background(), args, nil, func(string) ([]byte, error) {
+		return []byte("Example-Battery Canoe"), nil
+	})
+}
+
 func TestCLIOutputCommit(t *testing.T) {
 	dir := t.TempDir()
+	destination := dir
+	if mounted := os.Getenv("EA_MOUNTED_TEST_DIR"); mounted != "" {
+		var err error
+		destination, err = os.MkdirTemp(mounted, "ea-test-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.RemoveAll(destination); err != nil {
+				t.Error(err)
+			}
+		})
+	}
 	key := filepath.Join(dir, "key")
 	plain := filepath.Join(dir, "plain")
-	encrypted := filepath.Join(dir, "cipher")
-	output := filepath.Join(dir, "output")
+	encrypted := filepath.Join(destination, "cipher")
+	output := filepath.Join(destination, "output")
 	content := []byte("packaged file contents\x00\xff")
 	if err := os.WriteFile(plain, content, 0600); err != nil {
 		t.Fatal(err)
@@ -53,14 +72,14 @@ func TestCLIOutputCommit(t *testing.T) {
 	if err := os.WriteFile(encrypted, badData, 0600); err != nil {
 		t.Fatal(err)
 	}
-	badOutput := filepath.Join(dir, "bad-output")
+	badOutput := filepath.Join(destination, "bad-output")
 	if err := run([]string{"decrypt", "-in", encrypted, "-out", badOutput, "-key", key}); err == nil {
 		t.Fatal("accepted invalid file")
 	}
 	if _, err := os.Stat(badOutput); !os.IsNotExist(err) {
 		t.Fatalf("invalid output is present: %v", err)
 	}
-	if leftovers, err := filepath.Glob(filepath.Join(dir, ".eaf-stage-*")); err != nil || len(leftovers) > 0 {
+	if leftovers, err := filepath.Glob(filepath.Join(destination, ".eaf-stage-*")); err != nil || len(leftovers) > 0 {
 		t.Fatalf("unexpected staging files: %v (%v)", leftovers, err)
 	}
 }
@@ -77,11 +96,11 @@ func TestEncryptDirectory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(input, "payload.txt"), []byte("abc"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	key, encrypted, decrypted := filepath.Join(dir, "key"), filepath.Join(dir, "sealed"), filepath.Join(dir, "result.tar")
+	key, encrypted, decrypted := filepath.Join(dir, "key"), filepath.Join(dir, "sealed"), filepath.Join(dir, "input.tar")
 	for _, args := range [][]string{
 		{"keygen", "-out", key},
 		{"encrypt-dir", "-key", key, "-in", input, "-out", encrypted},
-		{"decrypt", "-key", key, "-in", encrypted, "-out", decrypted},
+		{"decrypt", "-key", key, "-in", encrypted, "-out-dir", dir},
 	} {
 		if err := run(args); err != nil {
 			t.Fatal(err)
@@ -118,37 +137,55 @@ func TestBatchFileOperations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	first, second, key := filepath.Join(dir, "first"), filepath.Join(dir, "second"), filepath.Join(dir, "key")
+	first, second, key := filepath.Join(dir, "first.pdf"), filepath.Join(dir, "second.PDF"), filepath.Join(dir, "key")
 	if err := os.WriteFile(first, []byte("one"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(second, []byte("two"), 0600); err != nil {
+	if err := os.WriteFile(second, []byte("a different length"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
 		{"keygen", "-out", key},
 		{"encrypt-batch", "-key", key, "-out", encrypted, "--", first, second},
-		{"verify", "-key", key, "-in", filepath.Join(encrypted, "first-en")},
-		{"decrypt-batch", "-key", key, "-out", restored, "--", filepath.Join(encrypted, "first-en"), filepath.Join(encrypted, "second-en")},
 	} {
-		if args[0] == "decrypt-batch" {
-			path := filepath.Join(encrypted, "first-en")
-			renamed := filepath.Join(encrypted, "first.anything")
-			if err := os.Rename(path, renamed); err != nil {
-				t.Fatal(err)
-			}
-			if err := run([]string{"verify", "-key", key, "-in", renamed}); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Rename(renamed, path); err != nil {
-				t.Fatal(err)
-			}
-		}
 		if err := run(args); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for name, expected := range map[string]string{"first": "one", "second": "two"} {
+	entries, err := os.ReadDir(encrypted)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("encrypted outputs: %v (%v)", entries, err)
+	}
+	var ciphertexts []string
+	var paddedSize int64
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.EqualFold(filepath.Ext(entry.Name()), ".pdf") || strings.Contains(entry.Name(), "first") || strings.Contains(entry.Name(), "second") {
+			t.Fatalf("non-private output: %s", entry.Name())
+		}
+		if paddedSize != 0 && info.Size() != paddedSize {
+			t.Fatalf("small files should have the same padded length")
+		}
+		paddedSize = info.Size()
+		ciphertexts = append(ciphertexts, filepath.Join(encrypted, entry.Name()))
+	}
+	renamed := filepath.Join(encrypted, "renamed.anything")
+	if err := os.Rename(ciphertexts[0], renamed); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"decrypt", "-key", key, "-in", renamed, "-out-dir", restored}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"decrypt-batch", "-key", key, "-out", restored, "--", ciphertexts[1]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"decrypt", "-key", key, "-in", renamed, "-out-dir", restored}); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("restore should refuse an existing name: %v", err)
+	}
+	for name, expected := range map[string]string{"first.pdf": "one", "second.PDF": "a different length"} {
 		data, err := os.ReadFile(filepath.Join(restored, name))
 		if err != nil || string(data) != expected {
 			t.Fatalf("%s: %q, %v", name, data, err)
@@ -177,15 +214,15 @@ func TestProtectedKeyPassphraseRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Too weak, then a mismatch, then right.
-	prompt, asked := scripted("password", "Kopi-O kosong", "Kopi-O kosong!", "Kopi-O kosong", "Kopi-O kosong")
-	if err := runOperation(context.Background(), []string{"keygen", "-protect", "-out", key}, nil, prompt); err != nil {
+	prompt, asked := scripted("password", "Kopi-O kosong Example", "Kopi-O kosong Example!", "Kopi-O kosong Example", "Kopi-O kosong Example")
+	if err := runOperation(context.Background(), []string{"keygen", "-out", key}, nil, prompt); err != nil {
 		t.Fatal(err)
 	}
 	if len(*asked) != 5 {
 		t.Fatalf("asked %q", *asked)
 	}
 	// A wrong passphrase is asked again rather than failing outright.
-	prompt, asked = scripted("kopi-o kosong", "Kopi-O kosong")
+	prompt, asked = scripted("kopi-o kosong Example", "Kopi-O kosong Example")
 	if err := runOperation(context.Background(), []string{"encrypt", "-key", key, "-in", plain, "-out", sealed}, nil, prompt); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +237,7 @@ func TestProtectedKeyPassphraseRetries(t *testing.T) {
 	// Weak passphrases three times in a row give up without writing a key.
 	prompt, _ = scripted("weak", "weak", "weak")
 	other := filepath.Join(dir, "other")
-	if err := runOperation(context.Background(), []string{"keygen", "-protect", "-out", other}, nil, prompt); err == nil {
+	if err := runOperation(context.Background(), []string{"keygen", "-out", other}, nil, prompt); err == nil {
 		t.Fatal("created a key with a weak passphrase")
 	}
 	if _, err := os.Stat(other); !os.IsNotExist(err) {

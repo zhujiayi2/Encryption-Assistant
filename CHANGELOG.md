@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Click Encrypt with multiple items selected to choose between an outer ZIP and separate encrypted copies.
+- Use Singapore English throughout the desktop application.
+- Encrypt the file format identifier and payload header. Require the current ciphertext and protected key formats, with a 16-character minimum for new key passphrases.
+
 ## 0.4.0
 
 - This release uses a new ciphertext format. Open earlier encrypted files with the release that created them. Existing keys can encrypt and decrypt files in the new format.
