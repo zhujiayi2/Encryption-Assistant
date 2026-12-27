@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.3
+
+- Windows redraws the app at the current monitor's DPI and loads appropriately sized icons. The desktop layout adapts when resized or maximised.
+- Open the window before checking the last-used key, and defer Windows file picker initialisation until needed.
+- File sizes use KB, MB, GB and larger units as appropriate. Select multiple rows to encrypt, decrypt or remove them in one operation.
+- Choose random office filenames or keep original filenames for encrypted copies, including entries in an encrypted-files ZIP.
+
 ## 0.5.2
 
 - New key files default to `private.key`.

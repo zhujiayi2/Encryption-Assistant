@@ -19,7 +19,7 @@ func init() {
 type macWindow struct {
 	app                                     *workflow
 	keyName, keyDetail, filesName, fileList objc.ID
-	fileTable, removeButton                 objc.ID
+	fileTable, removeButton, naming         objc.ID
 	fileColumns                             [len(fileHeadings)]objc.ID
 	files                                   []fileRow
 	status, banner, progress                objc.ID
@@ -152,12 +152,13 @@ func runWindow(app *workflow) error {
 	send(application, "setActivationPolicy:", 0)
 	const width, height = 680.0, 656.0
 	window := send(send(class("NSWindow"), "alloc"), "initWithContentRect:styleMask:backing:defer:",
-		frame(0, 0, width, height), uint64(7), uint64(2), false)
+		frame(0, 0, width, height), uint64(15), uint64(2), false)
 	if window == 0 {
 		return errors.New("could not create the window")
 	}
 	send(window, "setTitle:", ns(appTitle))
 	send(window, "setReleasedWhenClosed:", false)
+	send(window, "setContentMinSize:", dimensions{width, 560})
 	send(window, "center")
 	if err := registerClasses(app); err != nil {
 		return err
@@ -171,9 +172,12 @@ func runWindow(app *workflow) error {
 		{Cmd: selector("action:"), Fn: func(_ objc.ID, _ objc.SEL, sender objc.ID) {
 			index := int(send(sender, "tag"))
 			if index == buttonCount {
-				app.removeItem(w.selectedFile())
+				app.removeItems(w.selectedFiles()...)
 			} else if index >= 0 && index < buttonCount {
-				app.action(index)
+				if index == buttonEncrypt {
+					app.keepOriginal = send(w.naming, "indexOfSelectedItem") == 1
+				}
+				app.action(index, w.selectedFiles()...)
 			}
 		}},
 		{Cmd: selector("numberOfRowsInTableView:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) int {
@@ -188,7 +192,7 @@ func runWindow(app *workflow) error {
 			return 0
 		}},
 		{Cmd: selector("tableViewSelectionDidChange:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
-			w.updateRemove()
+			w.updateSelection()
 		}},
 		{Cmd: selector("mouseEntered:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
 			hover := send(colour("systemBlueColor"), "blendedColorWithFraction:ofColor:", 0.24, colour("blackColor"))
@@ -230,6 +234,16 @@ func runWindow(app *workflow) error {
 	send(menu, "addItem:", appItem)
 	send(application, "setMainMenu:", menu)
 
+	// AppKit sizes views in points and redraws them at the active backing scale.
+	const (
+		anchorRight  = 1
+		growWidth    = 2
+		anchorBottom = 8
+		growHeight   = 16
+	)
+	autoresize := func(view objc.ID, mask uint64) {
+		send(view, "setAutoresizingMask:", mask)
+	}
 	body := systemFont(13, 0)
 	primary, secondary := colour("labelColor"), colour("secondaryLabelColor")
 	cardFill, cardBorder := colour("controlBackgroundColor"), colour("separatorColor")
@@ -250,25 +264,28 @@ func runWindow(app *workflow) error {
 		send(root, "addSubview:", b)
 		return b
 	}
-	button := func(index int, x, y, w2, h float64) {
+	button := func(index int, x, y, w2, h float64, mask uint64) {
 		w.controls[index] = newButton(index, buttonLabels[index], frame(x, y, w2, h))
+		autoresize(w.controls[index], mask)
 	}
-	section := func(top, h float64, heading string) {
-		addBox(root, frame(24, top, 632, h), cardFill, cardBorder)
+	section := func(top, h float64, heading string, mask uint64) {
+		autoresize(addBox(root, frame(24, top, 632, h), cardFill, cardBorder), mask)
 		addLabel(root, heading, frame(44, top+14, 280, 21), systemFont(15, 0.35), primary, false)
 	}
-	section(72, 104, keyHeading)
+	section(72, 104, keyHeading, growWidth)
 	w.keyName = addLabel(root, "", frame(44, 113, 302, 20), systemFont(13, 0.25), primary, false)
 	w.keyDetail = addLabel(root, "", frame(44, 137, 302, 18), body, secondary, false)
-	button(buttonChooseKey, 359, 110, 124, 34)
-	button(buttonCreateKey, 491, 110, 145, 34)
+	autoresize(w.keyName, growWidth)
+	autoresize(w.keyDetail, growWidth)
+	button(buttonChooseKey, 359, 110, 124, 34, anchorRight)
+	button(buttonCreateKey, 491, 110, 145, 34, anchorRight)
 
-	section(190, 310, filesHeading)
+	section(190, 310, filesHeading, growWidth|growHeight)
 	w.filesName = addLabel(root, "", frame(44, 233, 230, 20), body, secondary, false)
-	button(buttonAddFiles, 380, 211, 138, 34)
-	button(buttonAddFolder, 522, 211, 114, 34)
-	addBox(root, frame(44, 252, 592, 29), tint("systemBlueColor", 0.09), tint("systemBlueColor", 0.16))
-	addLabel(root, filesHint, frame(54, 258, 572, 18), systemFont(12, 0.1), colour("systemBlueColor"), false)
+	button(buttonAddFiles, 380, 211, 138, 34, anchorRight)
+	button(buttonAddFolder, 522, 211, 114, 34, anchorRight)
+	autoresize(addBox(root, frame(44, 252, 592, 29), tint("systemBlueColor", 0.09), tint("systemBlueColor", 0.16)), growWidth)
+	autoresize(addLabel(root, filesHint, frame(54, 258, 572, 18), systemFont(12, 0.1), colour("systemBlueColor"), false), growWidth)
 	w.fileList = send(send(class("NSScrollView"), "alloc"), "initWithFrame:", frame(44, 288, 592, 155))
 	send(w.fileList, "setHasVerticalScroller:", true)
 	send(w.fileList, "setHasHorizontalScroller:", true)
@@ -279,6 +296,7 @@ func runWindow(app *workflow) error {
 	w.fileTable = send(send(class("NSTableView"), "alloc"), "initWithFrame:", frame(0, 0, 592, 155))
 	send(w.fileTable, "setColumnAutoresizingStyle:", 0)
 	send(w.fileTable, "setAllowsColumnReordering:", false)
+	send(w.fileTable, "setAllowsMultipleSelection:", true)
 	send(w.fileTable, "setUsesAlternatingRowBackgroundColors:", true)
 	send(w.fileTable, "setRowHeight:", 23.0)
 	for i, title := range fileHeadings {
@@ -292,14 +310,27 @@ func runWindow(app *workflow) error {
 	send(w.fileTable, "setDataSource:", target)
 	send(w.fileTable, "setDelegate:", target)
 	send(w.fileList, "setDocumentView:", w.fileTable)
+	autoresize(w.fileList, growWidth|growHeight)
 	send(root, "addSubview:", w.fileList)
 	send(w.fileTable, "release")
 	send(w.fileList, "release")
-	button(buttonClear, 403, 451, 91, 32)
+	button(buttonClear, 403, 451, 91, 32, anchorRight|anchorBottom)
 	w.removeButton = newButton(buttonCount, "Remove selected", frame(498, 451, 138, 32))
+	autoresize(w.removeButton, anchorRight|anchorBottom)
 
-	button(buttonDecrypt, 408, 516, 116, 38)
-	button(buttonEncrypt, 532, 516, 124, 38)
+	autoresize(addLabel(root, namingLabel, frame(24, 525, 109, 20), body, primary, false), anchorBottom)
+	w.naming = send(send(class("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", frame(137, 519, 208, 32), false)
+	for _, choice := range namingChoices {
+		send(w.naming, "addItemWithTitle:", ns(choice))
+	}
+	send(w.naming, "selectItemAtIndex:", 0)
+	send(w.naming, "setToolTip:", ns("Applies to encryption. Original names are visible on the encrypted copies."))
+	autoresize(w.naming, anchorBottom)
+	send(root, "addSubview:", w.naming)
+	send(w.naming, "release")
+
+	button(buttonDecrypt, 408, 516, 116, 38, anchorRight|anchorBottom)
+	button(buttonEncrypt, 532, 516, 124, 38, anchorRight|anchorBottom)
 	encrypt := w.controls[buttonEncrypt]
 	send(encrypt, "setKeyEquivalent:", ns("\r"))
 	send(encrypt, "setFont:", systemFont(15, 0.35))
@@ -310,14 +341,17 @@ func runWindow(app *workflow) error {
 	send(tracking, "release")
 
 	w.banner = addBox(root, frame(24, 572, 632, 60), tint("systemBlueColor", 0.12), tint("systemBlueColor", 0.12))
+	autoresize(w.banner, growWidth|anchorBottom)
 	w.status = addLabel(root, "", frame(40, 582, 600, 40), systemFont(15, 0.15), primary, true)
-	button(buttonCancel, 550, 581, 90, 32)
+	autoresize(w.status, growWidth|anchorBottom)
+	button(buttonCancel, 550, 581, 90, 32, anchorRight|anchorBottom)
 	w.progress = send(class("NSProgressIndicator"), "new")
 	send(w.progress, "setStyle:", 0)
 	send(w.progress, "setIndeterminate:", false)
 	send(w.progress, "setMinValue:", 0.0)
 	send(w.progress, "setMaxValue:", 100.0)
 	send(w.progress, "setFrame:", frame(40, 616, 600, 7))
+	autoresize(w.progress, growWidth|anchorBottom)
 	send(root, "addSubview:", w.progress)
 
 	app.window = w
@@ -330,16 +364,26 @@ func runWindow(app *workflow) error {
 	return nil
 }
 
-func (w *macWindow) selectedFile() int {
-	return objc.Send[int](w.fileTable, selector("selectedRow"))
+func (w *macWindow) selectedFiles() []int {
+	indexes := send(w.fileTable, "selectedRowIndexes")
+	count := int(send(indexes, "count"))
+	selected := make([]int, 0, count)
+	index := send(indexes, "firstIndex")
+	for range count {
+		selected = append(selected, int(index))
+		index = send(indexes, "indexGreaterThanIndex:", index)
+	}
+	return selected
 }
 
-func (w *macWindow) updateRemove() {
-	send(w.removeButton, "setEnabled:", !w.app.busy() && w.selectedFile() >= 0)
+func (w *macWindow) updateSelection() {
+	count := len(w.selectedFiles())
+	send(w.filesName, "setStringValue:", ns(filesTitle(len(w.files), count)))
+	send(w.removeButton, "setEnabled:", !w.app.busy() && count > 0)
 }
 
 func (w *macWindow) renderFiles(files []fileRow) {
-	selected := w.selectedFile()
+	selected := retainedSelection(w.files, files, w.selectedFiles())
 	w.files = slices.Clone(files)
 	widths := [...]float64{136, 80, 164, 124}
 	attributes := send(class("NSDictionary"), "dictionaryWithObject:forKey:", systemFont(13, 0), ns("NSFont"))
@@ -354,18 +398,16 @@ func (w *macWindow) renderFiles(files []fileRow) {
 		send(column, "setWidth:", widths[i])
 	}
 	send(w.fileTable, "reloadData")
-	if selected >= 0 && len(files) > 0 {
-		index := min(selected, len(files)-1)
-		indexes := send(class("NSIndexSet"), "indexSetWithIndex:", index)
-		send(w.fileTable, "selectRowIndexes:byExtendingSelection:", indexes, false)
-		send(w.fileTable, "scrollRowToVisible:", index)
+	indexes := send(class("NSMutableIndexSet"), "indexSet")
+	for _, index := range selected {
+		send(indexes, "addIndex:", index)
 	}
+	send(w.fileTable, "selectRowIndexes:byExtendingSelection:", indexes, false)
 }
 
 func (w *macWindow) render(v view) {
 	send(w.keyName, "setStringValue:", ns(v.keyName))
 	send(w.keyDetail, "setStringValue:", ns(v.keyDetail))
-	send(w.filesName, "setStringValue:", ns(v.filesTitle))
 	if (len(w.files) == 0) != (len(v.files) == 0) {
 		send(w.controls[buttonAddFiles], "setTitle:", ns(v.addFilesLabel()))
 	}
@@ -395,16 +437,18 @@ func (w *macWindow) render(v view) {
 	}
 	busy := v.progress >= 0
 	showStatus := v.status != "" || busy
-	width, available := 600.0, 52.0
+	banner := objc.Send[rect](w.banner, selector("frame"))
+	width, available := banner.Size.Width-32, 52.0
 	if busy {
-		width, available = 490, 36
+		width, available = width-110, 36
 	}
 	size := objc.Send[dimensions](send(w.status, "cell"), selector("cellSizeForBounds:"), frame(0, 0, width, available))
 	height := min(available, size.Height+2)
-	send(w.status, "setFrame:", frame(40, 576+(available-height)/2, width, height))
+	send(w.status, "setFrame:", frame(40, banner.Origin.Y+4+(available-height)/2, width, height))
 	send(w.status, "setHidden:", !showStatus)
 	send(w.banner, "setHidden:", !showStatus)
-	w.updateRemove()
+	w.updateSelection()
+	send(w.naming, "setEnabled:", !busy)
 	send(w.controls[buttonCancel], "setHidden:", !busy)
 	send(w.progress, "setHidden:", !busy)
 	if busy {

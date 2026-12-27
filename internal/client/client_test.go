@@ -103,8 +103,8 @@ func TestViewListsEverySelectedItem(t *testing.T) {
 		app.items = append(app.items, filepath.Join("Files", strconv.Itoa(i), "report.pdf"))
 	}
 	v := app.view()
-	if v.filesTitle != "32 items selected" || len(v.files) != maxItems {
-		t.Fatalf("selection title and rows: %q, %d", v.filesTitle, len(v.files))
+	if len(v.files) != maxItems {
+		t.Fatalf("selection rows: %d", len(v.files))
 	}
 	for i, row := range v.files {
 		if row.name != "report.pdf" || row.directory != filepath.Dir(app.items[i]) {
@@ -112,7 +112,7 @@ func TestViewListsEverySelectedItem(t *testing.T) {
 		}
 	}
 	app.items = nil
-	if v := app.view(); len(v.files) != 0 || v.filesTitle != "No items selected" {
+	if v := app.view(); len(v.files) != 0 {
 		t.Fatalf("empty selection: %+v", v.files)
 	}
 }
@@ -137,25 +137,98 @@ func TestSelectionMetadataAndRemoval(t *testing.T) {
 	}
 	app.add([]string{first, second})
 	if f.last.addFilesLabel() != "Add more files…" ||
-		f.last.files[0].cells() != ([4]string{"report.txt", "5 bytes", "08 Jun 2025, 14:30:00", dir}) {
+		f.last.files[0].cells() != ([4]string{"report.txt", "<1 KB", "08 Jun 2025, 14:30:00", dir}) {
 		t.Fatalf("unexpected selection: %+v", f.last)
 	}
 	app.job = &job{}
-	app.removeItem(0)
+	app.removeItems(0)
 	app.job = nil
 	if len(app.items) != 2 {
 		t.Fatal("removed an item during an operation")
 	}
-	app.removeItem(0)
+	app.removeItems(0)
 	if len(app.items) != 1 || app.items[0] != second || len(f.last.files) != 1 || !f.last.enabled[buttonEncrypt] {
 		t.Fatalf("unexpected remaining selection: %+v", f.last)
 	}
 	if _, err := os.Stat(first); err != nil {
 		t.Fatalf("removed the source file: %v", err)
 	}
-	app.removeItem(0)
+	app.removeItems(0)
 	if f.last.addFilesLabel() != "Add files…" || f.last.enabled[buttonEncrypt] {
 		t.Fatalf("unexpected empty selection: %+v", f.last)
+	}
+}
+
+func TestFileSizeUnits(t *testing.T) {
+	for bytes, want := range map[int64]string{
+		0: "0 KB", 1: "<1 KB", 1000: "1 KB", 1500: "1.5 KB",
+		999_999: "1 MB", 12_400_000: "12.4 MB", 3_250_000_000: "3.2 GB", 2_000_000_000_000: "2 TB",
+	} {
+		if got := fileSize(bytes); got != want {
+			t.Errorf("fileSize(%d) = %q, want %q", bytes, got, want)
+		}
+	}
+}
+
+func TestSelectedFilesBatch(t *testing.T) {
+	dir := t.TempDir()
+	var items []string
+	for _, name := range []string{"first.txt", "second.txt", "third.txt", "fourth.txt"} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, path)
+	}
+
+	for _, test := range []struct {
+		name       string
+		button     int
+		zip        bool
+		fail       bool
+		remaining  []string
+		zipPrompts int
+	}{
+		{"encrypt separately", buttonEncrypt, false, false, []string{items[0], items[2]}, 1},
+		{"encrypt to ZIP", buttonEncrypt, true, false, []string{items[0], items[2]}, 1},
+		{"ZIP rolls back", buttonEncrypt, true, true, items, 1},
+		{"decrypt stops partway", buttonDecrypt, false, true, []string{items[0], items[2], items[3]}, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			out := t.TempDir()
+			f := &fakeWindow{folder: out, wantZip: test.zip, saveAs: filepath.Join(out, "batch.zip")}
+			var processed []string
+			app := &workflow{window: f, key: filepath.Join(dir, "key"), items: items}
+			app.run = func(_ context.Context, args []string, _ func(int), _ func(string) ([]byte, error)) error {
+				processed = append(processed, args[2])
+				if test.fail && len(processed) == 2 {
+					return errors.New("failed")
+				}
+				if test.button == buttonEncrypt {
+					return os.WriteFile(args[len(args)-1], []byte("test"), 0o600)
+				}
+				return nil
+			}
+			app.action(test.button, 1, 3)
+			wait(t, app)
+			if !slices.Equal(processed, []string{items[1], items[3]}) {
+				t.Fatalf("processed %v", processed)
+			}
+			if !slices.Equal(app.items, test.remaining) || f.zipPrompts != test.zipPrompts {
+				t.Fatalf("items %v, ZIP prompts %d, status %q", app.items, f.zipPrompts, f.last.status)
+			}
+		})
+	}
+
+	f := &fakeWindow{}
+	app := &workflow{window: f, items: items}
+	before := app.view().files
+	app.removeItems(0, 2)
+	if !slices.Equal(app.items, []string{items[1], items[3]}) {
+		t.Fatalf("after removal: %v", app.items)
+	}
+	if retained := retainedSelection(before, f.last.files, []int{1, 2, 3}); !slices.Equal(retained, []int{0, 1}) {
+		t.Fatalf("after retaining the selected rows: %v", retained)
 	}
 }
 
@@ -172,16 +245,67 @@ func TestPlanNames(t *testing.T) {
 	os.WriteFile(file, nil, 0o600)
 	os.WriteFile(sealed, nil, 0o600)
 	os.Mkdir(folder, 0o700)
-	ops, err := plan([]string{file, folder}, false)
+	ops, err := plan([]string{file, folder}, false, false)
 	if err != nil || !isOpaqueName(ops[0].target) || !isOpaqueName(ops[1].target) || filepath.Ext(ops[0].target) != ".pdf" || filepath.Ext(ops[1].target) != ".enc" || ops[1].args[0] != "encrypt-dir" {
 		t.Fatalf("encrypt plan: %+v, %v", ops, err)
 	}
-	ops, err = plan([]string{sealed, file}, true)
+	ops, err = plan([]string{sealed, file}, true, false)
 	if err != nil || ops[0].target != "" || ops[1].target != "" {
 		t.Fatalf("decrypt plan: %+v, %v", ops, err)
 	}
-	if _, err := plan([]string{folder}, true); err == nil {
+	if _, err := plan([]string{folder}, true, false); err == nil {
 		t.Fatal("planned to decrypt a folder")
+	}
+}
+
+func TestKeepOriginalOutputNames(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "Meeting Notes.DOCX")
+	folder := filepath.Join(dir, "Work Plans")
+	if err := os.WriteFile(file, []byte("source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run := func(_ context.Context, args []string, _ func(int), _ func(string) ([]byte, error)) error {
+		return os.WriteFile(args[len(args)-1], []byte("encrypted"), 0o600)
+	}
+	out := t.TempDir()
+	f := &fakeWindow{folder: out}
+	app := &workflow{window: f, key: "private.key", run: run, keepOriginal: true, items: []string{file}}
+	app.action(buttonEncrypt)
+	wait(t, app)
+	data, err := os.ReadFile(filepath.Join(out, filepath.Base(file)))
+	if err != nil || string(data) != "encrypted" || f.zipPrompts != 0 {
+		t.Fatalf("single copy: %q, %v, %d ZIP prompts", data, err, f.zipPrompts)
+	}
+	app.items = []string{file}
+	f.folder = dir
+	app.action(buttonEncrypt)
+	if app.busy() || f.last.tone != toneError || len(app.items) != 1 {
+		t.Fatalf("output collision: %q", f.last.status)
+	}
+	data, err = os.ReadFile(file)
+	if err != nil || string(data) != "source" {
+		t.Fatalf("source after output collision: %q, %v", data, err)
+	}
+
+	app.items = []string{file, folder}
+	f.wantZip, f.saveAs = true, filepath.Join(out, "batch.zip")
+	app.action(buttonEncrypt)
+	wait(t, app)
+	archive, err := zip.OpenReader(f.saveAs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	var names []string
+	for _, entry := range archive.File {
+		names = append(names, entry.Name)
+	}
+	if !slices.Equal(names, []string{"Meeting Notes.DOCX", "Work Plans.enc"}) {
+		t.Fatalf("ZIP entries = %v", names)
 	}
 }
 

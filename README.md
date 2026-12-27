@@ -24,8 +24,9 @@ Encryption Assistant encrypts, verifies and restores files locally. The desktop 
 Open Encryption Assistant.
 
 1. **Your key.** Click **Choose key…** to use an existing key, or **Create new key…** to create one. The suggested name is `private.key`. The app remembers the key you used last.
-2. **Your files.** Click **Add files…** or **Add folder…**, or drag files and folders into the window. The scrollable table shows each item's name, size, modification time and location. To take an item out of the list, select its row and click **Remove selected**.
-3. **Encrypt or decrypt.** Encryption uses an English office filename with a random numeric suffix, for example `Memo-4827160359.pdf` for a PDF. The original extension stays visible. The original name is encrypted and restored after verification. Choose a destination folder when decrypting. When you click **Encrypt** with multiple items selected, choose whether to save the encrypted copies in one ZIP. Extract the copies before decrypting them. A folder decrypts to a TAR archive with its original folder name. Existing files are never overwritten.
+2. **Your files.** Click **Add files…** or **Add folder…**, or drag files and folders into the window. The table shows each item's name, size, modification time and location. Use Ctrl-click (Command-click on macOS) to select individual rows, or Shift-click to select a range. Click **Remove selected** to take those rows out of the list. With no rows selected, **Encrypt** and **Decrypt** process the entire list.
+3. **Output filenames.** Choose **Random office names** to save encrypted copies with names such as `Memo-4827160359.pdf`, or **Keep original names** to leave their names visible. Both choices keep file extensions. With **Keep original names**, an encrypted folder uses its name followed by `.enc`.
+4. **Encrypt or decrypt.** When encrypting multiple items, choose whether to save the encrypted copies in a single ZIP. **Output filenames** applies to the ZIP entries. Extract the entries before decrypting them. Choose a destination folder for decryption. The original name is restored after verification. A folder decrypts to a TAR archive with its original folder name. Existing files are never overwritten.
 
 When you process several items at once, the app asks once for a folder to save the results in, and asks for your passphrase only once.
 

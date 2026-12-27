@@ -3,14 +3,12 @@
 package client
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -65,6 +63,7 @@ type gtkWindow struct {
 
 	keyName, keyDetail, filesName, fileList uintptr
 	fileStore, fileSelection, removeButton  uintptr
+	naming                                  uintptr
 	canRemove                               bool
 	files                                   []fileRow
 	status, statusBox, progress             uintptr
@@ -102,12 +101,13 @@ type gtkAPI struct {
 	columnPack       func(uintptr, uintptr, int32)
 	columnAttribute  func(uintptr, uintptr, string, int32)
 	cellTextNew      func() uintptr
-	selectedIter     func(uintptr, uintptr, *gtkTreeIter) int32
-	iterPath         func(uintptr, *gtkTreeIter) uintptr
+	selectionMode    func(uintptr, int32)
+	selectedRows     func(uintptr, uintptr) *gtkList
+	selectPath       func(uintptr, uintptr)
+	listFree         func(*gtkList)
 	pathIndices      func(uintptr) *int32
 	pathFree         func(uintptr)
 	pathNew          func(string) uintptr
-	treeCursor       func(uintptr, uintptr, uintptr, int32)
 	ellipsize        func(uintptr, int32)
 	tooltip          func(uintptr, string)
 
@@ -121,6 +121,10 @@ type gtkAPI struct {
 	maxWidth                func(uintptr, int32)
 	buttonNew               func(string) uintptr
 	buttonLabel             func(uintptr, string)
+	comboNew                func() uintptr
+	comboAppend             func(uintptr, string)
+	comboSet                func(uintptr, int32)
+	comboActive             func(uintptr) int32
 	styleContext            func(uintptr) uintptr
 	addClass, removeClass   func(uintptr, string)
 	setSensitive            func(uintptr, int32)
@@ -175,6 +179,11 @@ type gtkValue struct {
 	data [2]uint64
 }
 
+type gtkList struct {
+	data           unsafe.Pointer
+	next, previous *gtkList
+}
+
 type gslist struct {
 	data unsafe.Pointer
 	next *gslist
@@ -195,9 +204,10 @@ func (g *gtkAPI) bindings() []binding {
 		{"gtk_tree_view_column_set_title", &g.columnTitle}, {"gtk_tree_view_column_set_sizing", &g.columnSizing},
 		{"gtk_tree_view_column_set_min_width", &g.columnMinWidth}, {"gtk_tree_view_column_pack_start", &g.columnPack},
 		{"gtk_tree_view_column_add_attribute", &g.columnAttribute}, {"gtk_cell_renderer_text_new", &g.cellTextNew},
-		{"gtk_tree_selection_get_selected", &g.selectedIter}, {"gtk_tree_model_get_path", &g.iterPath},
+		{"gtk_tree_selection_set_mode", &g.selectionMode}, {"gtk_tree_selection_get_selected_rows", &g.selectedRows},
+		{"gtk_tree_selection_select_path", &g.selectPath}, {"g_list_free", &g.listFree},
 		{"gtk_tree_path_get_indices", &g.pathIndices}, {"gtk_tree_path_free", &g.pathFree},
-		{"gtk_tree_path_new_from_string", &g.pathNew}, {"gtk_tree_view_set_cursor", &g.treeCursor},
+		{"gtk_tree_path_new_from_string", &g.pathNew},
 		{"gtk_label_set_ellipsize", &g.ellipsize},
 		{"gtk_widget_set_tooltip_text", &g.tooltip},
 		{"gtk_box_new", &g.boxNew}, {"gtk_box_pack_start", &g.pack}, {"gtk_box_pack_end", &g.packEnd},
@@ -205,6 +215,8 @@ func (g *gtkAPI) bindings() []binding {
 		{"gtk_label_set_line_wrap", &g.wrap}, {"gtk_label_set_xalign", &g.xalign},
 		{"gtk_label_set_max_width_chars", &g.maxWidth}, {"gtk_button_new_with_label", &g.buttonNew},
 		{"gtk_button_set_label", &g.buttonLabel},
+		{"gtk_combo_box_text_new", &g.comboNew}, {"gtk_combo_box_text_append_text", &g.comboAppend},
+		{"gtk_combo_box_set_active", &g.comboSet}, {"gtk_combo_box_get_active", &g.comboActive},
 		{"gtk_widget_get_style_context", &g.styleContext}, {"gtk_style_context_add_class", &g.addClass},
 		{"gtk_style_context_remove_class", &g.removeClass}, {"gtk_widget_set_sensitive", &g.setSensitive},
 		{"gtk_widget_set_visible", &g.setVisible}, {"gtk_widget_set_no_show_all", &g.noShowAll},
@@ -251,22 +263,6 @@ func bind(lib uintptr, list []binding) error {
 //go:embed icon.png
 var iconPNG []byte
 
-// iconPath writes the app icon to the user's cache folder for GTK to load.
-func iconPath() string {
-	dir, err := os.UserCacheDir()
-	if err != nil {
-		return ""
-	}
-	path := filepath.Join(dir, "encryption-assistant", "icon.png")
-	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, iconPNG) {
-		return path
-	}
-	if os.MkdirAll(filepath.Dir(path), 0o700) != nil || os.WriteFile(path, iconPNG, 0o600) != nil {
-		return ""
-	}
-	return path
-}
-
 func runWindow(app *workflow) error {
 	// Limit localisation of GTK-owned controls to this process.
 	_ = os.Setenv("LANGUAGE", "en_SG:en")
@@ -288,7 +284,11 @@ func runWindow(app *workflow) error {
 		screen      func() uintptr
 		addProvider func(uintptr, uintptr, uint32)
 		iconName    func(uintptr, string)
-		iconFile    func(string, uintptr) int32
+		iconSet     func(uintptr, uintptr)
+		iconLoader  func(string, uintptr) uintptr
+		iconWrite   func(uintptr, *byte, uintptr, uintptr) int32
+		iconFinish  func(uintptr, uintptr) int32
+		iconPixbuf  func(uintptr) uintptr
 	)
 	w := &gtkWindow{app: app, lib: lib}
 	list := append(w.gtk.bindings(),
@@ -299,7 +299,11 @@ func runWindow(app *workflow) error {
 		binding{"gdk_screen_get_default", &screen},
 		binding{"gtk_style_context_add_provider_for_screen", &addProvider},
 		binding{"gtk_window_set_icon_name", &iconName},
-		binding{"gtk_window_set_default_icon_from_file", &iconFile},
+		binding{"gtk_window_set_icon", &iconSet},
+		binding{"gdk_pixbuf_loader_new_with_type", &iconLoader},
+		binding{"gdk_pixbuf_loader_write", &iconWrite},
+		binding{"gdk_pixbuf_loader_close", &iconFinish},
+		binding{"gdk_pixbuf_loader_get_pixbuf", &iconPixbuf},
 	)
 	if err := bind(lib, list); err != nil {
 		return err
@@ -314,10 +318,13 @@ func runWindow(app *workflow) error {
 
 	w.window = windowNew(0)
 	g.windowTitle(w.window, appTitle)
-	// Use the icon built into the program, so it also shows when the app
-	// was not installed from the .deb package.
-	if path := iconPath(); path == "" || iconFile(path, 0) == 0 {
-		iconName(w.window, "encryption-assistant")
+	iconName(w.window, "encryption-assistant")
+	if loader := iconLoader("png", 0); loader != 0 {
+		written := iconWrite(loader, &iconPNG[0], uintptr(len(iconPNG)), 0)
+		if iconFinish(loader, 0) != 0 && written != 0 {
+			iconSet(w.window, iconPixbuf(loader))
+		}
+		g.unref(loader)
 	}
 	windowSize(w.window, 680, 650)
 	position(w.window, 1)
@@ -349,7 +356,10 @@ func runWindow(app *workflow) error {
 	g.pack(root, header, 0, 0, 0)
 
 	click := purego.NewCallback(func(_ uintptr, index uintptr) {
-		app.action(int(index))
+		if index == buttonEncrypt {
+			app.keepOriginal = g.comboActive(w.naming) == 1
+		}
+		app.action(int(index), w.selectedFiles()...)
 	})
 	button := func(row uintptr, index int, classes ...string) {
 		b := g.buttonNew(buttonLabels[index])
@@ -394,7 +404,7 @@ func runWindow(app *workflow) error {
 	g.pack(filesCard, w.label(filesHint, "ea-hint"), 0, 0, 0)
 
 	scroll := g.scrollNew(0, 0)
-	g.minContentHeight(scroll, 184)
+	g.minContentHeight(scroll, 128)
 	g.scrollPolicy(scroll, 1, 1) // show horizontal and vertical scrollbars as needed
 	g.overlayScrolling(scroll, 0)
 	w.class(scroll, "ea-file-list")
@@ -406,6 +416,7 @@ func runWindow(app *workflow) error {
 	w.fileList = g.treeNew(w.fileStore)
 	g.unref(w.fileStore)
 	w.fileSelection = g.treeSelection(w.fileList)
+	g.selectionMode(w.fileSelection, 3) // GTK_SELECTION_MULTIPLE
 	for i, title := range fileHeadings {
 		column, cell := g.treeColumnNew(), g.cellTextNew()
 		g.columnTitle(column, title)
@@ -425,17 +436,26 @@ func runWindow(app *workflow) error {
 	w.removeButton = g.buttonNew("Remove selected")
 	g.pack(listActions, w.removeButton, 0, 0, 0)
 	g.connect(w.removeButton, "clicked", purego.NewCallback(func(_, _ uintptr) {
-		app.removeItem(w.selectedFile())
+		app.removeItems(w.selectedFiles()...)
 	}), 0, 0, 0)
 	g.connect(w.fileSelection, "changed", purego.NewCallback(func(_, _ uintptr) {
-		w.updateRemove()
+		w.updateSelection()
 	}), 0, 0, 0)
 
 	actionRow := g.boxNew(0, 10)
-	g.halign(actionRow, 2) // GTK_ALIGN_END
 	g.pack(root, actionRow, 0, 0, 0)
-	button(actionRow, buttonDecrypt, "ea-big")
-	button(actionRow, buttonEncrypt, "suggested-action", "ea-big")
+	g.pack(actionRow, w.label(namingLabel, ""), 0, 0, 0)
+	w.naming = g.comboNew()
+	for _, choice := range namingChoices {
+		g.comboAppend(w.naming, choice)
+	}
+	g.comboSet(w.naming, 0)
+	g.tooltip(w.naming, "Applies to encryption. Original names are visible on the encrypted copies.")
+	g.pack(actionRow, w.naming, 0, 0, 0)
+	actions := g.boxNew(0, 10)
+	g.packEnd(actionRow, actions, 0, 0, 0)
+	button(actions, buttonDecrypt, "ea-big")
+	button(actions, buttonEncrypt, "suggested-action", "ea-big")
 
 	w.statusBox = g.boxNew(1, 8)
 	w.class(w.statusBox, "ea-status")
@@ -493,24 +513,28 @@ func (w *gtkWindow) label(text, class string) uintptr {
 	return l
 }
 
-func (w *gtkWindow) selectedFile() int {
+func (w *gtkWindow) selectedFiles() []int {
 	g := &w.gtk
-	var iter gtkTreeIter
-	if g.selectedIter(w.fileSelection, 0, &iter) == 0 {
-		return -1
+	list := g.selectedRows(w.fileSelection, 0)
+	defer g.listFree(list)
+	var selected []int
+	for row := list; row != nil; row = row.next {
+		path := uintptr(row.data)
+		selected = append(selected, int(*g.pathIndices(path)))
+		g.pathFree(path)
 	}
-	path := g.iterPath(w.fileStore, &iter)
-	defer g.pathFree(path)
-	return int(*g.pathIndices(path))
+	return selected
 }
 
-func (w *gtkWindow) updateRemove() {
-	w.gtk.setSensitive(w.removeButton, boolInt(w.canRemove && w.selectedFile() >= 0))
+func (w *gtkWindow) updateSelection() {
+	count := len(w.selectedFiles())
+	w.gtk.setText(w.filesName, filesTitle(len(w.files), count))
+	w.gtk.setSensitive(w.removeButton, boolInt(w.canRemove && count > 0))
 }
 
 func (w *gtkWindow) renderFiles(files []fileRow) {
 	g := &w.gtk
-	selected := w.selectedFile()
+	selected := retainedSelection(w.files, files, w.selectedFiles())
 	g.storeClear(w.fileStore)
 	for _, file := range files {
 		var iter gtkTreeIter
@@ -523,19 +547,18 @@ func (w *gtkWindow) renderFiles(files []fileRow) {
 			g.valueUnset(&value)
 		}
 	}
-	if selected >= 0 && len(files) > 0 {
-		path := g.pathNew(strconv.Itoa(min(selected, len(files)-1)))
-		g.treeCursor(w.fileList, path, 0, 0)
+	w.files = slices.Clone(files)
+	for _, index := range selected {
+		path := g.pathNew(strconv.Itoa(index))
+		g.selectPath(w.fileSelection, path)
 		g.pathFree(path)
 	}
-	w.files = slices.Clone(files)
 }
 
 func (w *gtkWindow) render(v view) {
 	g := &w.gtk
 	g.setText(w.keyName, v.keyName)
 	g.setText(w.keyDetail, v.keyDetail)
-	g.setText(w.filesName, v.filesTitle)
 	if (len(w.files) == 0) != (len(v.files) == 0) {
 		g.buttonLabel(w.controls[buttonAddFiles], v.addFilesLabel())
 	}
@@ -561,8 +584,9 @@ func (w *gtkWindow) render(v view) {
 		}
 		g.setSensitive(control, on)
 	}
+	g.setSensitive(w.naming, boolInt(v.progress < 0))
 	w.canRemove = v.enabled[buttonClear]
-	w.updateRemove()
+	w.updateSelection()
 	g.setVisible(w.controls[buttonCancel], boolInt(v.progress >= 0))
 	g.setVisible(w.progress, boolInt(v.progress >= 0))
 	if v.progress >= 0 {

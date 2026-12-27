@@ -13,6 +13,22 @@ from PIL import Image, ImageDraw
 OUT = Path("packaging/icons")
 SCALE = 4  # draw large, then shrink, for smooth edges
 TOP, BOTTOM = (79, 142, 247), (29, 78, 216)  # the app's blue, light to dark
+WINDOWS_MANIFEST = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="EncryptionAssistant.Desktop" version="1.0.0.0"/>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"""
 
 
 def gradient(size):
@@ -78,16 +94,17 @@ def png(image, px):
 
 
 def resource_object(machine, reloc_type, icons):
-    """A COFF object with a .rsrc section holding icon group 1.
+    """A COFF object with a .rsrc section holding icon group 1 and a DPI manifest.
 
     icons is a list of (size, png bytes). Resource data addresses are image
     relative, so each one gets an ADDR32NB relocation against the section.
     """
-    ICON, GROUP, LANG = 3, 14, 0x0409
+    ICON, GROUP, MANIFEST, LANG = 3, 14, 24, 0x0409
     group = struct.pack("<HHH", 0, 1, len(icons))
     for number, (px, data) in enumerate(icons, 1):
         group += struct.pack("<BBBBHHIH", px % 256, px % 256, 0, 0, 1, 32, len(data), number)
-    leaves = [(ICON, number, data) for number, (_, data) in enumerate(icons, 1)] + [(GROUP, 1, group)]
+    leaves = [(ICON, number, data) for number, (_, data) in enumerate(icons, 1)]
+    leaves.extend([(GROUP, 1, group), (MANIFEST, 1, WINDOWS_MANIFEST)])
 
     def directory(count):
         return struct.pack("<IIHHHH", 0, 0, 0, 0, 0, count)
@@ -153,7 +170,7 @@ def main():
     Path("internal/client/icon.png").write_bytes(png(flat, 128))
 
     # Windows .ico with PNG images inside.
-    sizes = (16, 20, 24, 32, 40, 48, 64, 256)
+    sizes = (16, 20, 24, 32, 36, 40, 45, 48, 54, 64, 72, 90, 108, 128, 256)
     images = [png(flat, px) for px in sizes]
     header = struct.pack("<HHH", 0, 1, len(images))
     offset = 6 + 16 * len(images)

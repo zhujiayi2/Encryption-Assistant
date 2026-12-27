@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 
 	"encryption-assistant/internal/container"
@@ -29,7 +31,7 @@ const (
 	appTitle = "Encryption Assistant"
 
 	keyHeading   = "Encryption key"
-	filesHeading = "Selected files"
+	filesHeading = "Files"
 	filesHint    = "Drag and drop files or folders here."
 
 	maxItems = 32
@@ -75,7 +77,6 @@ const (
 type view struct {
 	keyName, keyDetail string
 	keyReady           bool
-	filesTitle         string
 	files              []fileRow
 	status             string
 	tone               tone
@@ -84,8 +85,12 @@ type view struct {
 }
 
 type fileRow struct {
-	name, size, modified, directory string
+	path, name, size, modified, directory string
 }
+
+const namingLabel = "Output filenames"
+
+var namingChoices = [...]string{"Random office names", "Keep original names"}
 
 var fileHeadings = [...]string{"Name", "Size", "Date modified", "Location"}
 
@@ -95,16 +100,64 @@ func (row fileRow) cells() [len(fileHeadings)]string {
 
 func describeFile(path string, info fs.FileInfo) fileRow {
 	row := fileRow{
-		name: displayPath(filepath.Base(path)), directory: displayPath(filepath.Dir(path)),
+		path: path, name: displayPath(filepath.Base(path)), directory: displayPath(filepath.Dir(path)),
 		size: "—", modified: "—",
 	}
 	if info != nil {
 		if !info.IsDir() {
-			row.size = fmt.Sprintf("%d bytes", info.Size())
+			row.size = fileSize(info.Size())
 		}
 		row.modified = info.ModTime().Local().Format("02 Jan 2006, 15:04:05")
 	}
 	return row
+}
+
+func fileSize(bytes int64) string {
+	switch {
+	case bytes == 0:
+		return "0 KB"
+	case bytes < 1000:
+		return "<1 KB"
+	}
+	units := [...]string{"KB", "MB", "GB", "TB", "PB", "EB"}
+	size := float64(bytes) / 1000
+	unit := 0
+	for size >= 999.95 && unit < len(units)-1 {
+		size /= 1000
+		unit++
+	}
+	decimal := strings.TrimSuffix(strconv.FormatFloat(size, 'f', 1, 64), ".0")
+	return decimal + " " + units[unit]
+}
+
+func filesTitle(total, selected int) string {
+	switch {
+	case selected > 0:
+		return fmt.Sprintf("%d of %d selected", selected, total)
+	case total == 0:
+		return "No items in list"
+	case total == 1:
+		return "1 item in list"
+	default:
+		return fmt.Sprintf("%d items in list", total)
+	}
+}
+
+// Keep selections attached to the same paths when rows are added or removed.
+func retainedSelection(previous, current []fileRow, indices []int) []int {
+	paths := make(map[string]bool, len(indices))
+	for _, index := range indices {
+		if index >= 0 && index < len(previous) {
+			paths[previous[index].path] = true
+		}
+	}
+	var retained []int
+	for index, row := range current {
+		if paths[row.path] {
+			retained = append(retained, index)
+		}
+	}
+	return retained
 }
 
 func displayPath(path string) string {
@@ -138,10 +191,12 @@ type runner func(context.Context, []string, func(int), func(string) ([]byte, err
 
 type workflow struct {
 	window
-	run   runner
-	key   string
-	items []string
-	rows  map[string]fileRow
+	run          runner
+	key          string
+	initialKey   <-chan string
+	keepOriginal bool
+	items        []string
+	rows         map[string]fileRow
 
 	status string
 	tone   tone
@@ -183,10 +238,9 @@ type promptResult struct {
 func Run(run func(context.Context, []string, func(int), func(string) ([]byte, error)) error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	app := &workflow{run: run}
-	if key := rememberedKey(); key != "" {
-		app.key = key
-	}
+	initialKey := make(chan string, 1)
+	go func() { initialKey <- rememberedKey() }()
+	app := &workflow{run: run, initialKey: initialKey}
 	return runWindow(app)
 }
 
@@ -215,14 +269,6 @@ func (app *workflow) view() view {
 			row = describeFile(path, nil)
 		}
 		v.files = append(v.files, row)
-	}
-	switch len(v.files) {
-	case 0:
-		v.filesTitle = "No items selected"
-	case 1:
-		v.filesTitle = "1 item selected"
-	default:
-		v.filesTitle = fmt.Sprintf("%d items selected", len(v.files))
 	}
 	if app.busy() {
 		v.enabled[buttonCancel] = !app.job.cancelling
@@ -257,7 +303,7 @@ func (app *workflow) view() view {
 	return v
 }
 
-func (app *workflow) action(button int) {
+func (app *workflow) action(button int, selected ...int) {
 	if app.busy() {
 		if button == buttonCancel && !app.job.cancelling {
 			app.job.cancelling = true
@@ -290,19 +336,39 @@ func (app *workflow) action(button int) {
 		app.clearItems()
 		app.say(toneGuide, "")
 	case buttonEncrypt, buttonDecrypt:
-		app.process(button == buttonDecrypt)
+		items := app.items
+		if len(selected) > 0 {
+			items = app.selectedItems(selected)
+		}
+		app.process(button == buttonDecrypt, items)
 	}
 }
 
-func (app *workflow) removeItem(index int) {
-	if app.busy() || index < 0 || index >= len(app.items) {
+func (app *workflow) selectedItems(indices []int) []string {
+	var paths []string
+	for _, index := range indices {
+		if index >= 0 && index < len(app.items) {
+			paths = append(paths, app.items[index])
+		}
+	}
+	return paths
+}
+
+func (app *workflow) removeItems(indices ...int) {
+	if app.busy() {
 		return
 	}
-	delete(app.rows, app.items[index])
-	copy(app.items[index:], app.items[index+1:])
-	app.items[len(app.items)-1] = ""
-	app.items = app.items[:len(app.items)-1]
-	app.say(toneGuide, "")
+	if paths := app.selectedItems(indices); len(paths) != 0 {
+		app.discard(paths)
+		app.say(toneGuide, "")
+	}
+}
+
+func (app *workflow) discard(paths []string) {
+	for _, path := range paths {
+		delete(app.rows, path)
+	}
+	app.items = slices.DeleteFunc(slices.Clone(app.items), func(path string) bool { return slices.Contains(paths, path) })
 }
 
 func (app *workflow) clearItems() {
@@ -311,6 +377,7 @@ func (app *workflow) clearItems() {
 }
 
 func (app *workflow) useKey(path string) {
+	app.initialKey = nil
 	app.key = path
 	rememberKey(path)
 }
@@ -363,7 +430,7 @@ func (app *workflow) add(paths []string) bool {
 }
 
 // plan works out the command and suggested output name for each item.
-func plan(items []string, decrypt bool) ([]operation, error) {
+func plan(items []string, decrypt, keepOriginal bool) ([]operation, error) {
 	var ops []operation
 	for _, src := range items {
 		info, err := os.Stat(src)
@@ -381,11 +448,18 @@ func plan(items []string, decrypt bool) ([]operation, error) {
 			command = "decrypt"
 		}
 		if !decrypt {
-			ext := output.OriginalExtension(src)
-			if info.IsDir() {
-				ext = ".enc"
+			if keepOriginal {
+				name = filepath.Base(src)
+				if info.IsDir() {
+					name += ".enc"
+				}
+			} else {
+				ext := output.OriginalExtension(src)
+				if info.IsDir() {
+					ext = ".enc"
+				}
+				name = output.EncryptedName(ext)
 			}
-			name = output.EncryptedName(ext)
 		}
 		op.args = []string{command, "-in", src}
 		op.target = name
@@ -404,16 +478,16 @@ func withExtension(path, ext string) string {
 	return path + ext
 }
 
-func (app *workflow) process(decrypt bool) {
+func (app *workflow) process(decrypt bool, items []string) {
 	if app.key == "" {
 		app.say(toneError, "Please choose or create a key first.")
 		return
 	}
-	if len(app.items) == 0 {
+	if len(items) == 0 {
 		app.say(toneError, "Please add at least one file or folder first.")
 		return
 	}
-	ops, err := plan(app.items, decrypt)
+	ops, err := plan(items, decrypt, app.keepOriginal)
 	if err != nil {
 		app.say(toneError, err.Error())
 		return
@@ -429,7 +503,7 @@ func (app *workflow) process(decrypt bool) {
 		for i := range ops {
 			ops[i].target = dir
 		}
-	} else if len(ops) == 1 {
+	} else if len(ops) == 1 && !app.keepOriginal {
 		dst := withExtension(app.save(saveTitle, filepath.Dir(ops[0].source), ops[0].target), filepath.Ext(ops[0].target))
 		if dst == "" {
 			return
@@ -437,7 +511,7 @@ func (app *workflow) process(decrypt bool) {
 		ops[0].target = dst
 	} else {
 		var dir string
-		if app.confirmZip() {
+		if len(ops) > 1 && app.confirmZip() {
 			archive = withExtension(app.save("Save the encrypted ZIP archive", filepath.Dir(ops[0].source), output.EncryptedName(".zip")), ".zip")
 			if archive == "" {
 				return
@@ -592,6 +666,15 @@ func (j *job) describe() string {
 func (app *workflow) poll() {
 	j := app.job
 	if j == nil {
+		select {
+		case key := <-app.initialKey:
+			app.initialKey = nil
+			if key != "" {
+				app.key = key
+				app.refresh()
+			}
+		default:
+		}
 		return
 	}
 	select {
@@ -623,18 +706,24 @@ func (app *workflow) poll() {
 }
 
 func (app *workflow) finish(j *job, err error) {
-	completed := len(j.operations)
 	var failed *opError
-	if errors.As(err, &failed) {
-		completed = failed.index
+	completed := len(j.operations)
+	if err != nil {
+		completed = 0
+		if errors.As(err, &failed) && j.archive == "" {
+			completed = failed.index
+		}
 	}
 	kept := ""
-	if j.archive == "" && completed > 0 && completed < len(j.operations) {
-		kept = fmt.Sprintf(" %d of %d items had already finished and were saved.", completed, len(j.operations))
-		for _, path := range app.items[:completed] {
-			delete(app.rows, path)
+	if j.newKey == "" && completed > 0 {
+		paths := make([]string, 0, completed)
+		for _, op := range j.operations[:completed] {
+			paths = append(paths, op.source)
 		}
-		app.items = app.items[completed:]
+		app.discard(paths)
+		if err != nil {
+			kept = fmt.Sprintf(" %d of %d items had already finished and were saved.", completed, len(j.operations))
+		}
 	}
 	switch {
 	case errors.Is(err, context.Canceled):
@@ -649,10 +738,8 @@ func (app *workflow) finish(j *job, err error) {
 		app.useKey(j.newKey)
 		app.say(toneSuccess, fmt.Sprintf("Key created and selected: %s. Keep a backup.", filepath.Base(j.newKey)))
 	case j.archive != "":
-		app.clearItems()
 		app.say(toneSuccess, fmt.Sprintf("Saved %d encrypted items in %s.", len(j.operations), j.archive))
 	default:
-		app.clearItems()
 		op := j.operations[0]
 		if op.decrypt {
 			app.say(toneSuccess, fmt.Sprintf("%d items were decrypted and saved in %s.", len(j.operations), op.target))
@@ -737,7 +824,10 @@ func rememberedKey() string {
 		return ""
 	}
 	key := strings.TrimSpace(string(data))
-	if info, err := os.Stat(key); err != nil || !info.Mode().IsRegular() || !filepath.IsAbs(key) {
+	if !filepath.IsAbs(key) {
+		return ""
+	}
+	if info, err := os.Stat(key); err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
 	return key
