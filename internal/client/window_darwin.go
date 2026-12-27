@@ -241,16 +241,26 @@ func runWindow(app *workflow) error {
 	autoresize := func(view objc.ID, mask uint64) {
 		send(view, "setAutoresizingMask:", mask)
 	}
+	// AppKit supplies the blurred backdrop and manages its appearance with
+	// the window state and the system transparency preference.
+	backdrop := send(send(class("NSVisualEffectView"), "alloc"), "initWithFrame:", frame(0, 0, width, height))
+	send(backdrop, "setMaterial:", 21)    // NSVisualEffectMaterialUnderWindowBackground
+	send(backdrop, "setBlendingMode:", 0) // behind the window
+	autoresize(backdrop, growWidth|growHeight)
+	send(root, "addSubview:", backdrop)
+	send(backdrop, "release")
+
 	body := systemFont(13, 0)
 	primary, secondary := colour("labelColor"), colour("secondaryLabelColor")
-	cardFill, cardBorder := colour("controlBackgroundColor"), colour("separatorColor")
+	cardFill := tint("controlBackgroundColor", 0.84)
+	cardBorder := tint("labelColor", 0.14)
 	icon := send(send(class("NSImageView"), "alloc"), "initWithFrame:", frame(windowInset, 24, 36, 36))
 	symbol := send(class("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", ns("lock.shield.fill"), ns(""))
 	send(icon, "setImage:", symbol)
 	send(icon, "setContentTintColor:", colour("systemBlueColor"))
 	send(root, "addSubview:", icon)
 	send(icon, "release")
-	addLabel(root, appTitle, frame(72, 26, 624, 32), systemFont(25, 0.4), primary, false)
+	addLabel(root, appTitle, frame(72, 26, 624, 32), systemFont(26, 0.4), primary, false)
 
 	newButton := func(index int, label string, bounds rect) objc.ID {
 		b := send(class("NSButton"), "buttonWithTitle:target:action:", ns(label), target, selector("action:"))
@@ -315,6 +325,8 @@ func runWindow(app *workflow) error {
 	w.removeButton = newButton(buttonCount, removeSelectedLabel, frame(532, 458, 148, controlHeight))
 	autoresize(w.removeButton, anchorRight|anchorBottom)
 
+	toolbar := frame(windowInset, actionTop-toolbarInset, desktopWidth-2*windowInset, actionHeight+2*toolbarInset)
+	autoresize(addBox(root, toolbar, cardFill, cardBorder), growWidth|anchorBottom)
 	alignActionControl := func(control objc.ID, x, width float64) {
 		height := objc.Send[dimensions](control, selector("fittingSize")).Height
 		if height <= 0 || height > actionHeight {
@@ -323,9 +335,9 @@ func runWindow(app *workflow) error {
 		send(control, "setFrame:", frame(x, actionTop+(actionHeight-height)/2, width, height))
 		autoresize(control, anchorBottom)
 	}
-	label := addLabel(root, namingLabel, frame(windowInset, actionTop, 132, actionHeight), body, primary, false)
-	alignActionControl(label, windowInset, 132)
-	w.naming = send(send(class("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", frame(156, actionTop, namingWidth, actionHeight), false)
+	label := addLabel(root, namingLabel, frame(contentInset, actionTop, 132, actionHeight), body, primary, false)
+	alignActionControl(label, contentInset, 132)
+	w.naming = send(send(class("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", frame(172, actionTop, namingWidth, actionHeight), false)
 	for _, choice := range namingChoices {
 		send(w.naming, "addItemWithTitle:", ns(choice))
 	}
@@ -333,15 +345,15 @@ func runWindow(app *workflow) error {
 	send(w.naming, "setFont:", body)
 	send(w.naming, "setToolTip:", ns(namingHelp))
 	send(w.naming, "setAccessibilityLabel:", ns(namingLabel))
-	alignActionControl(w.naming, 156, namingWidth)
+	alignActionControl(w.naming, 172, namingWidth)
 	send(root, "addSubview:", w.naming)
 	send(w.naming, "release")
 
-	button(buttonDecrypt, 448, actionTop, 120, actionHeight, anchorRight|anchorBottom)
-	button(buttonEncrypt, 576, actionTop, 120, actionHeight, anchorRight|anchorBottom)
+	button(buttonDecrypt, 432, actionTop, 120, actionHeight, anchorRight|anchorBottom)
+	button(buttonEncrypt, 560, actionTop, 120, actionHeight, anchorRight|anchorBottom)
 	send(w.controls[buttonEncrypt], "setKeyEquivalent:", ns("\r"))
 
-	w.banner = addBox(root, frame(windowInset, 576, 672, 60), tint("systemBlueColor", 0.12), tint("systemBlueColor", 0.12))
+	w.banner = addBox(root, frame(windowInset, 580, 672, 56), tint("systemBlueColor", 0.12), tint("systemBlueColor", 0.12))
 	autoresize(w.banner, growWidth|anchorBottom)
 	w.status = addLabel(root, "", frame(40, 586, 640, 40), body, primary, true)
 	autoresize(w.status, growWidth|anchorBottom)

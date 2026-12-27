@@ -14,14 +14,15 @@ import (
 )
 
 var (
-	user     = syscall.NewLazyDLL("user32.dll")
-	kernel   = syscall.NewLazyDLL("kernel32.dll")
-	gdi      = syscall.NewLazyDLL("gdi32.dll")
-	dialogs  = syscall.NewLazyDLL("comdlg32.dll")
-	shell    = syscall.NewLazyDLL("shell32.dll")
-	ole      = syscall.NewLazyDLL("ole32.dll")
-	comctl   = syscall.NewLazyDLL("comctl32.dll")
-	procSend = user.NewProc("SendMessageW")
+	user         = syscall.NewLazyDLL("user32.dll")
+	kernel       = syscall.NewLazyDLL("kernel32.dll")
+	gdi          = syscall.NewLazyDLL("gdi32.dll")
+	dialogs      = syscall.NewLazyDLL("comdlg32.dll")
+	shell        = syscall.NewLazyDLL("shell32.dll")
+	ole          = syscall.NewLazyDLL("ole32.dll")
+	comctl       = syscall.NewLazyDLL("comctl32.dll")
+	procSend     = user.NewProc("SendMessageW")
+	gradientFill = syscall.NewLazyDLL("msimg32.dll").NewProc("GradientFill")
 )
 
 const (
@@ -43,10 +44,10 @@ const (
 func rgb(r, g, b uint32) uint32 { return r | g<<8 | b<<16 }
 
 var (
-	colourBackground = rgb(243, 246, 251)
-	colourCard       = rgb(255, 255, 255)
-	colourBorder     = rgb(220, 229, 240)
-	colourHint       = rgb(237, 244, 255)
+	colourBackground = rgb(231, 240, 253)
+	colourCard       = rgb(250, 252, 255)
+	colourBorder     = rgb(188, 205, 226)
+	colourHint       = rgb(235, 243, 253)
 	colourAccentDown = rgb(29, 78, 186)
 	colourText       = rgb(31, 41, 55)
 	colourMuted      = rgb(82, 98, 121)
@@ -573,9 +574,10 @@ func (w *winWindow) relayout() {
 	w.cards = []winRect{
 		{w.s(windowInset), w.s(76), client.Right - w.s(windowInset), w.s(172)},
 		{w.s(windowInset), w.s(184), client.Right - w.s(windowInset), w.s(508) + dy},
+		{w.s(windowInset), w.s(actionTop-toolbarInset) + dy, client.Right - w.s(windowInset), w.s(actionTop+actionHeight+toolbarInset) + dy},
 	}
 	w.dropArea = winRect{w.s(contentInset), w.s(247), client.Right - w.s(contentInset), w.s(275)}
-	w.banner = winRect{w.s(windowInset), w.s(576) + dy, client.Right - w.s(windowInset), w.s(636) + dy}
+	w.banner = winRect{w.s(windowInset), w.s(580) + dy, client.Right - w.s(windowInset), w.s(636) + dy}
 	move := user.NewProc("SetWindowPos")
 	const deferRedraw = 0x1c // SWP_NOREDRAW | SWP_NOZORDER | SWP_NOACTIVATE
 	for _, c := range w.placements {
@@ -614,7 +616,9 @@ func (w *winWindow) layout() {
 	body, buttonFont := winFont{10, 400}, winFont{11, 400}
 	card := paint{w.brush(colourCard), colourText}
 	muted := paint{card.brush, colourMuted}
-	header := paint{w.brush(colourBackground), colourText}
+	// A stock null brush lets the title sit directly on the backdrop.
+	transparent, _, _ := gdi.NewProc("GetStockObject").Call(5) // NULL_BRUSH
+	header := paint{transparent, colourText}
 	label := func(text string, x, y, width, height int32, font winFont, p paint, style uintptr, layout winLayout) uintptr {
 		return w.control("STATIC", text, ssNoPrefix|style, x, y, width, height, 0, font, p, layout)
 	}
@@ -626,7 +630,7 @@ func (w *winWindow) layout() {
 		w.controls[index] = w.control("BUTTON", buttonLabels[index], style, x, y, width, height,
 			uintptr(100+index), buttonFont, paint{}, layout)
 	}
-	label(appTitle, 72, 24, 624, 36, winFont{20, 700}, header, ssCenterImage, winWider)
+	label(appTitle, 72, 24, 624, 36, winFont{21, 700}, header, ssCenterImage, winWider)
 	label(keyHeading, 40, 89, 280, 22, winFont{12, 600}, card, 0, winFixed)
 	w.keyName = label("", contentInset, 114, 352, 21, winFont{11, 600}, card, ssEndEllipsis, winWider)
 	w.keyDetail = label("", contentInset, 136, 352, 22, body, muted, ssPathEllipsis, winWider)
@@ -649,15 +653,15 @@ func (w *winWindow) layout() {
 	button(buttonClear, 424, 458, 100, controlHeight, winRight|winBottom)
 	w.removeButton = w.control("BUTTON", removeSelectedLabel, wsTabStop, 532, 458, 148, controlHeight, 200, buttonFont, paint{}, winRight|winBottom)
 
-	label(namingLabel, windowInset, actionTop, 132, actionHeight, buttonFont, header, ssCenterImage, winBottom)
-	w.naming = w.control("COMBOBOX", "", wsTabStop|3, 156, actionTop, namingWidth, 120, 202, buttonFont, header, winBottom)
+	label(namingLabel, contentInset, actionTop, 132, actionHeight, buttonFont, card, ssCenterImage, winBottom)
+	w.naming = w.control("COMBOBOX", "", wsTabStop|3, 172, actionTop, namingWidth, 120, 202, buttonFont, card, winBottom)
 	for _, choice := range namingChoices {
 		procSend.Call(w.naming, 0x0143, 0, uintptr(unsafe.Pointer(wide(choice)))) // CB_ADDSTRING
 	}
 	send(w.naming, 0x014E, 0, 0) // CB_SETCURSEL
 
-	button(buttonDecrypt, 448, actionTop, 120, actionHeight, winRight|winBottom)
-	button(buttonEncrypt, 576, actionTop, 120, actionHeight, winRight|winBottom)
+	button(buttonDecrypt, 432, actionTop, 120, actionHeight, winRight|winBottom)
+	button(buttonEncrypt, 560, actionTop, 120, actionHeight, winRight|winBottom)
 
 	w.status = label("", 40, 586, 640, 44, winFont{11, 400}, paint{0, colourText}, 0, winWider|winBottom)
 	button(buttonCancel, 584, 583, 96, controlHeight, winRight|winBottom)
@@ -684,7 +688,20 @@ func (w *winWindow) round(dc uintptr, r winRect, fill, border uint32, radius int
 func (w *winWindow) paint(dc uintptr) {
 	var client winRect
 	user.NewProc("GetClientRect").Call(w.handle, uintptr(unsafe.Pointer(&client)))
-	user.NewProc("FillRect").Call(dc, uintptr(unsafe.Pointer(&client)), w.brush(colourBackground))
+	type vertex struct {
+		X, Y                    int32
+		Red, Green, Blue, Alpha uint16
+	}
+	vertices := [...]vertex{
+		{Blue: 253 << 8, Green: 240 << 8, Red: 231 << 8},
+		{X: client.Right, Y: client.Bottom, Blue: 247 << 8, Green: 249 << 8, Red: 242 << 8},
+	}
+	mesh := [2]uint32{0, 1}
+	drawn, _, _ := gradientFill.Call(dc, uintptr(unsafe.Pointer(&vertices[0])), uintptr(len(vertices)),
+		uintptr(unsafe.Pointer(&mesh[0])), 1, 1) // GRADIENT_FILL_RECT_V
+	if drawn == 0 {
+		user.NewProc("FillRect").Call(dc, uintptr(unsafe.Pointer(&client)), w.brush(colourBackground))
+	}
 	for _, card := range w.cards {
 		w.round(dc, card, colourCard, colourBorder, 14)
 	}
@@ -818,7 +835,7 @@ func (w *winWindow) sizeFileColumns(files []fileRow) {
 }
 
 func (w *winWindow) renderStatus(text string, busy bool) {
-	width, available := w.s(640), w.s(52)
+	width, available := w.s(640), w.s(48)
 	if busy {
 		width, available = w.s(532), w.s(36)
 	}
@@ -833,7 +850,7 @@ func (w *winWindow) renderStatus(text string, busy bool) {
 		user.NewProc("ReleaseDC").Call(w.status, dc)
 	}
 	height := min(available, bounds.Bottom)
-	top := w.s(580) + w.extraHeight + (available-height)/2
+	top := w.s(584) + w.extraHeight + (available-height)/2
 	user.NewProc("MoveWindow").Call(w.status, uintptr(w.s(40)), uintptr(top), uintptr(width), uintptr(height), 1)
 	w.setText(w.status, text)
 }

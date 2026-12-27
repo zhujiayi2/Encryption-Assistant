@@ -18,20 +18,30 @@ import (
 )
 
 const gtkCSS = `
-.ea-title { font-size: 20pt; font-weight: 700; }
+.ea-window {
+  background-image: linear-gradient(145deg, alpha(#4f89e4, 0.24), alpha(#8f95e6, 0.09) 46%, alpha(#47b7b2, 0.18));
+}
+.ea-title { font-size: 21pt; font-weight: 700; }
 .ea-icon { color: #ffffff; background-color: #2257cc; border-radius: 9px; padding: 8px; }
 .ea-detail { color: alpha(@theme_fg_color, 0.72); font-size: 10pt; }
-.ea-hint { color: @theme_fg_color; font-size: 10pt; background: alpha(@theme_fg_color, 0.065); border-radius: 5px; padding: 6px 10px; }
-.ea-card { background-color: transparent; border: 1px solid alpha(@theme_fg_color, 0.16); border-radius: 8px; padding: 16px; }
+.ea-hint { color: @theme_fg_color; font-size: 10pt; background: alpha(@theme_selected_bg_color, 0.12); border-radius: 6px; padding: 6px 10px; }
+.ea-card, .ea-toolbar {
+  background-image: linear-gradient(155deg, alpha(@theme_bg_color, 0.90), alpha(@theme_bg_color, 0.58));
+  border: 1px solid alpha(@theme_fg_color, 0.15);
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 alpha(#ffffff, 0.56), 0 2px 5px alpha(#264365, 0.09);
+}
+.ea-card { padding: 16px; }
+.ea-toolbar { padding: 8px 15px; }
 .ea-heading { font-weight: 700; font-size: 12pt; }
 .ea-name { font-weight: 600; font-size: 11pt; }
 .ea-file-list { border: 1px solid alpha(@theme_fg_color, 0.16); }
-.ea-file-list header button:disabled label { color: @theme_fg_color; }
+.ea-file-list header button:disabled, .ea-file-list header button:disabled label { color: @theme_fg_color; }
 .ea-file-list treeview, .ea-control, .ea-naming, .ea-combo button { font-size: 11pt; }
 .ea-status { border-radius: 9px; padding: 10px 13px; }
 .ea-message-text { font-size: 11pt; }
-.ea-guide { background-color: alpha(@theme_fg_color, 0.065); }
-.ea-busy { background-color: alpha(@theme_fg_color, 0.065); }
+.ea-guide { background-color: alpha(@theme_bg_color, 0.65); }
+.ea-busy { background-color: alpha(@theme_selected_bg_color, 0.13); }
 .ea-success { background-color: alpha(#2ec27e, 0.16); }
 .ea-error { background-color: alpha(#e01b24, 0.14); }
 .ea-rule-met { color: #26a269; }
@@ -429,6 +439,7 @@ func runWindow(app *workflow) error {
 	}), 0, 0, 0)
 
 	actionRow := g.boxNew(0, controlGap)
+	w.class(actionRow, "ea-toolbar")
 	g.pack(root, actionRow, 0, 0, 0)
 	label := w.label(namingLabel, "ea-naming")
 	g.valign(label, 3)

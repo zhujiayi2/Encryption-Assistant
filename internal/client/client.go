@@ -51,6 +51,7 @@ const (
 	controlGap       = 8
 	controlHeight    = 34
 
+	toolbarInset        = 8
 	actionTop           = 524
 	actionHeight        = 36
 	namingWidth         = 208

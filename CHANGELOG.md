@@ -1,7 +1,8 @@
 # Changelog
 
-## 0.5.4
+## 0.5.5
 
+- Refresh the main window with a frosted background, clearer typography and a dedicated action panel.
 - Use native desktop buttons and a consistent layout across Windows, macOS and Linux. Align the output filename label and menu.
 - Rename the default output option to **Random names**.
 - Reduce first-window drawing on Windows and defer secondary icon or dialog setup on Linux and macOS.
